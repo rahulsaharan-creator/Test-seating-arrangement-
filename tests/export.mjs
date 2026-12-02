@@ -41,4 +41,14 @@ await wb.xlsx.writeFile('tests/out/demo_paper1.xlsx'); await nb.xlsx.writeFile('
   let row = null; w.getWorksheet('Raw_Data').eachRow((r) => { if (r.getCell(1).value === 'GP' && String(r.getCell(2).value) === '1') row = r; });
   ok(room && row && row.getCell(3).value === room.base && row.getCell(4).value === room.used, `Raw_Data shows the original capacity ${room?.base} and ${room?.used} seated (test used ${room?.capacity} seats)`);
 }
+// Papers at different times: the day list has a Time column, one row per student per time
+{
+  const a = allocate(mk(40, 'TA1', 7000).map((x) => ({ ...x, _shifts: ['9:00 AM'] })), { ...cfg, flags: {}, pins: {}, seed: 2 });
+  const b = allocate(mk(40, 'TA1', 7000).map((x) => ({ ...x, _shifts: ['2:00 PM'] })), { ...cfg, flags: {}, pins: {}, seed: 3 });
+  const w = buildWorkbookAll(ExcelJS, [{ result: a, meta: { ...meta2, paper: 'Paper 1' } }, { result: b, meta: { ...meta2, paper: 'Paper 2', slots: [{ label: '', start: '14:00', end: '17:00' }] } }], { dateISO: '2026-11-15', dayTitle: 'Demo test' });
+  const ws = w.getWorksheet('Seating Arrangement (All)');
+  const head = ws.getRow(5).values.filter(Boolean);
+  let n = 0, times = new Set(); ws.eachRow((r, i) => { if (i > 5) for (const c of [1, 7]) if (r.getCell(c).value) { n++; times.add(r.getCell(c + 4).value); } });
+  ok(head.filter((h) => h === 'Time').length === 2 && n === 80 && times.has('9:00 AM') && times.has('2:00 PM'), `two times: Time column (${head.join(', ')}), ${n} rows for 40 students x 2 papers`);
+}
 console.log(fails ? `${fails} FAILED` : 'All export checks passed'); process.exit(fails ? 1 : 0);

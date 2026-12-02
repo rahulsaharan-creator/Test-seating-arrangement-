@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import defaults from './data/defaults.json';
 import { allocate, capacity, naturalCompare, isGirl, roomKey, FLAGS, SEAT_ORDERS } from './lib/engine.js';
 import { buildWorkbookAll, fmtDateDMY, fmtTime } from './lib/exporter.js';
@@ -247,21 +247,28 @@ export default function App() {
   // Labs and buildings picked for the test's special batches always belong to its seats
   // Special batch groups (p.special): each group = some of the marked special batches + the labs / buildings picked for them.
   // A group whose batches all sit offline uses its labs as offline seats; otherwise its labs are online seats.
-  const specGroups = (p) => (p && (p.top || []).length && !(p.topSep && p.topSep.on) ? (p.special || []).map((g) => ({ ...g, batches: g.batches.filter((b) => p.top.includes(b)) })).filter((g) => g.batches.length) : []);
-  const topLabsOf = (p) => specGroups(p).filter((g) => groupMode(p, g) !== 'Offline').flatMap((g) => g.labs || []);
-  const topOffLabsOf = (p) => specGroups(p).filter((g) => groupMode(p, g) === 'Offline').flatMap((g) => g.labs || []);
-  const topBldsOf = (p) => specGroups(p).filter((g) => groupMode(p, g) !== 'Online').flatMap((g) => g.blds || []);
+  // PRT: special batches and their labs / buildings belong to one paper (s.spec = marked batches, s.special = groups), so a
+  // second paper starts with none and the operator picks its own. RPT: they belong to the whole test (p.top, p.special).
+  const isRpt = (test.kind || 'PRT') === 'RPT';
+  const specOf = (p, s) => (isRpt ? p : s ? { top: (s.spec || []).filter((b) => s.batches.includes(b)), special: s.special || [] } : null);
+  const modeSrc = (p, s) => (isRpt || !s ? p : { slots: [s] });
+  const specGroups = (p, s) => { const o = specOf(p, s); return o && (o.top || []).length && !(o.topSep && o.topSep.on) ? (o.special || []).map((g) => ({ ...g, batches: g.batches.filter((b) => o.top.includes(b)) })).filter((g) => g.batches.length) : []; };
+  const topLabsOf = (p, s) => specGroups(p, s).filter((g) => groupMode(modeSrc(p, s), g) !== 'Offline').flatMap((g) => g.labs || []);
+  const topOffLabsOf = (p, s) => specGroups(p, s).filter((g) => groupMode(modeSrc(p, s), g) === 'Offline').flatMap((g) => g.labs || []);
+  const topBldsOf = (p, s) => specGroups(p, s).filter((g) => groupMode(modeSrc(p, s), g) !== 'Online').flatMap((g) => g.blds || []);
+  // Special labs / buildings of the papers that sit together with paper s (one card on the Online / Offline seating steps)
+  const groupTop = (p, s, fn) => [...new Set(p.slots.filter((x) => (planOf(s).ids || [s.id]).includes(x.id)).flatMap((x) => fn(p, x)))];
   // RPT special batches seated separately: their labs and the rooms of their buildings are blocked for every other student
   // at their time (at other times those labs and rooms are free for everyone)
   const blockedOf = (p, s) => new Set([...(s.labs || []), ...roomsOf(p).filter((r) => (s.buildings || []).includes(r.building)).map(roomKey)]);
   // A time that overlaps the special batches' own seating never counts (or uses) their blocked labs and rooms
   const blockedFor = (s, p) => { const t = p && !s.top && p.slots.find((x) => x.top); return t && slotsClash(s, t) ? blockedOf(p, t) : null; };
   const notBlocked = (s, p, list) => { const b = blockedFor(s, p); return b ? list.filter((r) => !b.has(roomKey(r))) : list; };
-  const slotLabs = (s, p) => notBlocked(s, p, s.labs ? labsOf(p).filter((l) => s.labs.includes(roomKey(l)) || pinKeys.has(roomKey(l)) || topLabsOf(p).includes(roomKey(l))) : labsOf(p));
+  const slotLabs = (s, p) => notBlocked(s, p, s.labs ? labsOf(p).filter((l) => s.labs.includes(roomKey(l)) || pinKeys.has(roomKey(l)) || topLabsOf(p, s).includes(roomKey(l))) : labsOf(p));
   // Labs used for offline students (Offline seating step): never a lab the same test uses for online students
-  const slotOffLabs = (s, p) => { const on = new Set(slotLabs(s, p).map(roomKey)); const offTop = new Set(topOffLabsOf(p)); return labsOf(p).filter((l) => ((s.labs && (s.offLabs || []).includes(roomKey(l))) || offTop.has(roomKey(l))) && !on.has(roomKey(l))); };
+  const slotOffLabs = (s, p) => { const on = new Set(slotLabs(s, p).map(roomKey)); const offTop = new Set(topOffLabsOf(p, s)); return labsOf(p).filter((l) => ((s.labs && (s.offLabs || []).includes(roomKey(l))) || offTop.has(roomKey(l))) && !on.has(roomKey(l))); };
   const slotBuildings = (s) => s.buildings || settings.buildingsOn;
-  const slotRooms = (s, p) => notBlocked(s, p, roomsOf(p)).filter((r) => (slotBuildings(s).includes(r.building) && !s.roomsOff.includes(roomKey(r))) || pinKeys.has(roomKey(r)) || topBldsOf(p).includes(r.building));
+  const slotRooms = (s, p) => notBlocked(s, p, roomsOf(p)).filter((r) => (slotBuildings(s).includes(r.building) && !s.roomsOff.includes(roomKey(r))) || pinKeys.has(roomKey(r)) || topBldsOf(p, s).includes(r.building));
   const sumSeats = (list) => list.reduce((a, r) => a + Number(r.capacity || 0), 0);
   const countSlot = (p, s) => {
     const c = { online: 0, offline: 0 };
@@ -283,7 +290,7 @@ export default function App() {
     return f;
   }, [lists]);
   // Special batch students of one test (top ticks belong to the test and are never saved); monitoring and due fee win
-  const flagsOf = (p) => { const f = {}; for (const b of (p && p.top) || []) for (const x of studentsByBatch[b] || []) f[x.Roll_Number] = 'Special batch'; return { ...f, ...flags }; };
+  const flagsOf = (p, used = []) => { const f = {}; for (const b of (isRpt ? (p && p.top) || [] : used.flatMap((s) => specOf(p, s).top))) for (const x of studentsByBatch[b] || []) f[x.Roll_Number] = 'Special batch'; return { ...f, ...flags }; };
   const appearingRolls = new Set(papers.flatMap((p) => p.slots.flatMap((s) => s.batches.flatMap((b) => stuOf(s, b).map((x) => x.Roll_Number)))));
   const appearing = appearingRolls.size;
   const flagCount = (f) => [...appearingRolls].filter((r) => flags[r] === f).length;
@@ -493,14 +500,14 @@ export default function App() {
     const studentModeAll = used.some((s) => s.mode === 'Both') ? studentMode : {};
     const pins = Object.fromEntries(Object.entries(settings.pins || {}).filter(([f]) => f !== 'Special batch' && f !== 'Top batch' && (!(f in lists) || lists[f].length)));
     // each special batch group sits first in its own labs and buildings (monitoring and due fee students keep their rooms)
-    const groupPins = specGroups(p).map((g, gi) => ({ name: `Special group ${gi + 1}`, keys: [...(g.labs || []), ...settings.rooms.filter((r) => (g.blds || []).includes(r.building)).map(roomKey)],
+    const groupPins = (isRpt ? specGroups(p) : used.flatMap((s) => specGroups(p, s))).map((g, gi) => ({ name: `Special group ${gi + 1}`, keys: [...(g.labs || []), ...settings.rooms.filter((r) => (g.blds || []).includes(r.building)).map(roomKey)],
       rolls: g.batches.flatMap((b) => (studentsByBatch[b] || []).map((x) => x.Roll_Number)).filter((r) => !flags[r]) }));
     const cfg = {
       rooms: [...withCap(settings.rooms, p.cap).map((r) => ({ ...r, enabled: !!r.enabled && roomKeys.has(roomKey(r)) })),
         ...withCap(settings.labs, p.labCap).filter((l) => offKeys.has(roomKey(l))).map((l) => ({ ...l, enabled: !!l.enabled }))],
       labs: withCap(settings.labs, p.labCap).map((l) => ({ ...l, enabled: !!l.enabled && labKeys.has(roomKey(l)) && !offKeys.has(roomKey(l)) })),
       buildingOrder: settings.buildingOrder, girlsOk: settings.girlsOk,
-      batchMode, studentMode: studentModeAll, flags: flagsOf(p), pins, groupPins, cbOf,
+      batchMode, studentMode: studentModeAll, flags: flagsOf(p, used), pins, groupPins, cbOf,
       seatOrder: settings.seatOrder || 'mixed', seatOrder2: settings.seatOrder2 || '', apart: !!settings.apart, seed: seedN, taken,
     };
     return [st, cfg];
@@ -737,13 +744,13 @@ export default function App() {
         )}
 
         {step === 'labs' && curP && (
-          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={labsOf(curP)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={topLabsOf(curP)}
+          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={labsOf(curP)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
             back={() => setStep('mode')} next={() => (offlineNeeded ? setStep('rooms') : prepare())} label={offlineNeeded ? 'Continue' : 'Prepare seating'} />
         )}
 
         {step === 'rooms' && curP && (
           <RoomStep scene={<Scene kind="rooms" n={roomScene.n} fill={roomScene.fill} />} p={curP} idx={curIdx} settings={settings} setSettings={setSettings} setSlot={setSlot} planOf={planOf}
-            roomsOn={roomsOf(curP)} labsOn={labsOf(curP)} girlsOf={(s) => girlsOf(curP, s)} topBlds={topBldsOf(curP)} onRoomFile={onRoomFile} adjustCap={(...a) => adjustCap(curP, ...a)} setRoomCap={(...a) => setRoomCap(curP, ...a)}
+            roomsOn={roomsOf(curP)} labsOn={labsOf(curP)} girlsOf={(s) => girlsOf(curP, s)} topBlds={(s) => groupTop(curP, s, topBldsOf)} onRoomFile={onRoomFile} adjustCap={(...a) => adjustCap(curP, ...a)} setRoomCap={(...a) => setRoomCap(curP, ...a)}
             back={() => setStep(labsNeeded ? 'labs' : 'mode')} next={prepare} label="Prepare seating" />
         )}
 
@@ -1356,7 +1363,11 @@ function PaperCard({ part = 'setup', p, i, n, setPaper, setSlot, remove, courses
       </div>
 
       {part === 'mode' && p.slots.map((s, k) => (
-        <ModeBox key={s.id} p={p} s={s} k={k} setSlot={setSlot} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode} top={top} setTop={setTop} sum={sumSlot(p, s)} />
+        <Fragment key={s.id}>
+          <ModeBox p={p} s={s} k={k} setSlot={setSlot} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode}
+            top={new Set(s.spec || [])} setTop={(fn) => setSlot(p, s.id, { spec: [...fn(new Set(s.spec || []))] })} sum={sumSlot(p, s)} />
+          {(s.spec || []).some((b) => s.batches.includes(b)) && <SpecialSeats p={p} s={s} name={(s.name || '').trim() || `Paper ${k + 1}`} setPaper={setPaper} setSlot={setSlot} labs={labs} blds={blds} rooms={rooms} nOf={nOf} />}
+        </Fragment>
       ))}
 
       {part === 'setup' && !noCourse && <div className="q">
@@ -1378,7 +1389,6 @@ function PaperCard({ part = 'setup', p, i, n, setPaper, setSlot, remove, courses
         </div>
       )}
 
-      {part === 'mode' && top.size > 0 && p.courses.length > 0 && <SpecialSeats p={p} setPaper={setPaper} labs={labs} blds={blds} rooms={rooms} nOf={nOf} />}
       {part === 'mode' && ok && (
         <div className="paper-cta">
           {p.done && <span className="pill">Seating ready ✓</span>}
@@ -1436,10 +1446,10 @@ function ModeBox({ p, s, k, setSlot, studentsByBatch, studentMode, setStudentMod
 // Special batches, one at a time: pick a marked batch, pick its labs (online) or buildings and labs (offline),
 // see how many of its students have a seat and how many seats are left, then the next batch. Seats a batch leaves
 // empty stay on offer (with the number free) for the next batch. Saved as p.special = [{ batches: [b], labs, blds }].
-function SpecialSeats({ p, setPaper, labs, blds, rooms = [], nOf = () => 0 }) {
-  const marked = p.top || [];
-  const list = (p.special || []).map((g) => ({ ...g, batches: g.batches.filter((b) => marked.includes(b)) })).filter((g) => g.batches.length);
-  const save = (l) => setPaper(p.id, { special: l });
+function SpecialSeats({ p, s = null, name = '', setPaper, setSlot, labs, blds, rooms = [], nOf = () => 0 }) {
+  const marked = s ? (s.spec || []).filter((b) => s.batches.includes(b)) : p.top || [];
+  const list = ((s || p).special || []).map((g) => ({ ...g, batches: g.batches.filter((b) => marked.includes(b)) })).filter((g) => g.batches.length);
+  const save = (l) => (s ? setSlot(p, s.id, { special: l }) : setPaper(p.id, { special: l }));
   const set = (i, v) => save(list.map((g, j) => (j === i ? { ...g, ...v } : g)));
   const tog = (arr, k) => (arr.includes(k) ? arr.filter((x) => x !== k) : [...arr, k]);
   const placed = new Set(list.flatMap((g) => g.batches));
@@ -1464,10 +1474,10 @@ function SpecialSeats({ p, setPaper, labs, blds, rooms = [], nOf = () => 0 }) {
   };
   return (
     <div className="q topseats">
-      <b className="q-l">★ Where do the special batches sit?</b>
+      <b className="q-l">★ Where do the special batches{name ? ` of ${name}` : ''} sit?</b>
       <p className="muted small">One batch at a time: pick a batch, then its labs (online) or buildings and labs (offline). Seats a batch leaves empty can be picked again for the next batch.</p>
       {rows.map(({ g, before, n, seated, need, empty }, i) => {
-        const mode = groupMode(p, g);
+        const mode = groupMode(s ? { slots: [s] } : p, g);
         const gl = g.labs || [], gb = g.blds || [];
         const picked = gl.length + gb.length > 0;
         return (
@@ -1621,7 +1631,7 @@ function BigLine({ left, placed, empty, what, more }) {
 }
 
 // One card for the whole test (all its papers share one seating); a change applies to every paper of the test
-function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf, girlsOf, topLabs = [], back, next, label }) {
+function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], back, next, label }) {
   const setSlot = (pp, sid, patch) => setOne(pp, planOf({ id: sid }).ids || [sid], patch);
   const slots = p.slots.filter((s) => s.batches.length && planOf(s).first === s.id && planOf(s).c.online > 0);
   const groups = {};
@@ -1633,6 +1643,7 @@ function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf,
       {slots.map((s) => {
         const need = planOf(s).c.online;
         const mine = p.slots.filter((x) => (planOf(s).ids || []).includes(x.id)).flatMap((x) => x.labs || []);
+        const topLabs = topLabsFor(s);
         const sel = new Set([...mine, ...topLabs]);
         const used = planOf(s).taken.labs;
         const free = (l) => Math.max(0, Number(l.capacity) - (used[roomKey(l)]?.filled || 0));
@@ -1688,7 +1699,7 @@ function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf,
   );
 }
 
-function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne, planOf, roomsOn, labsOn = [], girlsOf, topBlds = [], onRoomFile, adjustCap, setRoomCap, back, next, label }) {
+function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne, planOf, roomsOn, labsOn = [], girlsOf, topBlds: topBldsFor = () => [], onRoomFile, adjustCap, setRoomCap, back, next, label }) {
   const setSlot = (pp, sid, patch) => setOne(pp, planOf({ id: sid }).ids || [sid], patch);
   const editRoom = (kind, i, patch) => setSettings((s) => ({ ...s, [kind]: s[kind].map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
   const move = (i, d) => setSettings((s) => {
@@ -1714,6 +1725,7 @@ function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne
         const fillOf = Object.fromEntries(prev.rooms.map((r) => [roomKey(r), r]));
         const empty = prev.rooms.reduce((a, r) => a + r.empty, 0);
         const mineB = p.slots.filter((x) => (planOf(s).ids || []).includes(x.id)).flatMap((x) => x.buildings || []);
+        const topBlds = topBldsFor(s);
         const sel = new Set([...mineB, ...topBlds]);
         const order = settings.buildingOrder.filter((b) => sel.has(b));
         const off = new Set(s.roomsOff);

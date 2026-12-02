@@ -28,6 +28,8 @@ export const fmtTime = (hhmm) => {
   const ap = h >= 12 ? 'PM' : 'AM';
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${ap}`;
 };
+// '9:00 AM' -> minutes since midnight (to sort a student's rows by time)
+const clock = (t) => { const m = /(\d+):(\d+)\s*(AM|PM)/i.exec(t || ''); return m ? ((Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : 0; };
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const parseDate = (iso) => { const [y, m, d] = iso.split('-').map(Number); return { y, m, d }; };
 export const fmtDateDMY = (iso) => { const { y, m, d } = parseDate(iso); return `${String(d).padStart(2,'0')}-${String(m).padStart(2,'0')}-${y}`; };
@@ -110,36 +112,43 @@ export function buildWorkbookAll(ExcelJS, items, day) {
   // "Seating Arrangement (All)" has everyone (due fee, monitoring and all others).
   const seatingSheet = (sheetName, keep) => {
     const ws = wb.addWorksheet(sheetName);
-    ws.columns = [9.66, 10.55, 10.66, 10.11, 10.78, 9.66, 10.55, 10.66, 10.11].map((w) => ({ width: w }));
-    // One list for the whole day (operator, 21 Nov 2026): every paper, online and offline together, sorted by roll number
+    // One list for the whole day (operator, 21 Nov 2026): every paper, online and offline together, sorted by roll number.
+    // Papers at different times (2 Dec 2026): a Time column shows when each student sits; a student with two papers at
+    // different times gets one row per time (each with its own seat).
+    const timeOf = (st) => (st._shifts || []).join(' / ');
     const seen = new Set();
-    const rows = P.flatMap((p) => p.rows).filter(keep).filter((st) => (seen.has(st.Roll_Number) ? false : seen.add(st.Roll_Number)))
-      .sort((a, b) => naturalCompare(a.Roll_Number, b.Roll_Number));
+    const rows = P.flatMap((p) => p.rows).filter(keep).filter((st) => { const k = `${st.Roll_Number}|${timeOf(st)}`; return seen.has(k) ? false : seen.add(k); })
+      .sort((a, b) => naturalCompare(a.Roll_Number, b.Roll_Number) || clock(a._shifts?.[0]) - clock(b._shifts?.[0]));
+    const withTime = new Set(rows.map(timeOf)).size > 1;
+    const heads = ['Reg. No.', 'Building', 'Room No.', 'Seat No.', ...(withTime ? ['Time'] : [])];
+    const w = heads.length, last = 2 * w + 1;
+    const widths = [9.66, 10.55, 10.66, 10.11, ...(withTime ? [16] : [])];
+    ws.columns = [...widths, 10.78, ...widths].map((x) => ({ width: x }));
     const on = rows.some((st) => st.Mode === 'Online'), off = rows.some((st) => st.Mode !== 'Online');
     const modeLabel = on && off ? 'Online+Offline Test' : on ? 'Online Test' : 'Offline Test';
     const batches = [...new Set(P.flatMap((p) => String(p.meta.batchesLabel || '').split(', ').filter(Boolean)))];
     const starts = [...new Set(P.flatMap((p) => p.shiftStarts))].sort((a, b) => a.localeCompare(b));
     let r = 1;
-    titleRow(ws, r, day.dayTitle || P[0]?.meta.title || 'Seating Arrangement', 9, { bold: true, size: 22, color: C.navy, bg: C.titleFill, border: med });
+    titleRow(ws, r, day.dayTitle || P[0]?.meta.title || 'Seating Arrangement', last, { bold: true, size: 22, color: C.navy, bg: C.titleFill, border: med });
     ws.getRow(r).height = 41.7; r++;
-    ws.getRow(r).height = 23.85; titleRow(ws, r++, `Mode: ${modeLabel}`, 9, { bold: true, size: 13, color: C.navy, bg: C.subFill, border: med });
-    ws.getRow(r).height = 23.85; titleRow(ws, r++, `Batch: ${batches.join(', ')}`, 9, { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: med });
+    ws.getRow(r).height = 23.85; titleRow(ws, r++, `Mode: ${modeLabel}`, last, { bold: true, size: 13, color: C.navy, bg: C.subFill, border: med });
+    ws.getRow(r).height = 23.85; titleRow(ws, r++, `Batch: ${batches.join(', ')}`, last, { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: med });
     const left = { horizontal: 'left', vertical: 'middle', wrapText: true };
-    ws.mergeCells(r, 1, r, 4); ws.mergeCells(r, 6, r, 9);
+    ws.mergeCells(r, 1, r, w); ws.mergeCells(r, w + 2, r, last);
     ws.getCell(r, 1).value = `Date:- ${fmtDateDMY(dateISO)}`;
-    ws.getCell(r, 6).value = starts.map((t, k) => `Shift${k + 1}:- ${fmtTime(t)}`).join(',    ');
-    for (let c = 1; c <= 9; c++) style(ws.getCell(r, c), { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: c === 5 ? null : med, align: c < 5 ? left : center });
+    ws.getCell(r, w + 2).value = starts.map((t, k) => `Shift${k + 1}:- ${fmtTime(t)}`).join(',    ');
+    for (let c = 1; c <= last; c++) style(ws.getCell(r, c), { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: c === w + 1 ? null : med, align: c <= w ? left : center });
     ws.getRow(r).height = 23.85; r++;
     ws.getRow(r).height = 19.8;
-    ['Reg. No.', 'Building', 'Room No.', 'Seat No.'].forEach((h, k) => {
-      [k + 1, k + 6].forEach((col) => { const c = ws.getCell(r, col); c.value = h; style(c, { bold: true, size: 11, color: C.green, bg: C.headFill, border: med }); });
+    heads.forEach((h, k) => {
+      [k + 1, k + w + 2].forEach((col) => { const c = ws.getCell(r, col); c.value = h; style(c, { bold: true, size: 11, color: C.green, bg: C.headFill, border: med }); });
     });
     r++;
     const half = Math.ceil(rows.length / 2);
     for (let k = 0; k < half; k++) {
-      [[rows[k], 1], [rows[k + half], 6]].forEach(([st, col]) => {
+      [[rows[k], 1], [rows[k + half], w + 2]].forEach(([st, col]) => {
         if (!st) return;
-        [asNum(st.Roll_Number), st.Building, roomVal(st['Room No.']), st['Seat No.']].forEach((v, jj) => { const c = ws.getCell(r + k, col + jj); c.value = v; style(c); });
+        [asNum(st.Roll_Number), st.Building, roomVal(st['Room No.']), st['Seat No.'], ...(withTime ? [timeOf(st)] : [])].forEach((v, jj) => { const c = ws.getCell(r + k, col + jj); c.value = v; style(c); });
       });
     }
     ws.pageSetup = { orientation: 'portrait', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: MARGINS, printTitlesRow: '5:5' };
