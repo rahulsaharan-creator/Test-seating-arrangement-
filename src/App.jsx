@@ -175,13 +175,14 @@ function ConfirmHost() {
 // Mode of a batch in a test (from its papers), and of a group of batches: Online, Offline or Both
 export const batchModeOf = (p, b) => { const m = new Set((p.slots || []).filter((s) => s.batches.includes(b)).map((s) => (s.mode === 'Both' ? ((s.online || []).includes(b) ? 'Online' : 'Offline') : s.mode || 'Both'))); return m.size === 1 ? [...m][0] : 'Both'; };
 export const groupMode = (p, g) => { const m = new Set(g.batches.map((b) => batchModeOf(p, b))); return m.size === 1 ? [...m][0] : 'Both'; };
-const TILE_IC = { students: '⇪', test: '☑', mode: '⇄', labs: '▣', rooms: '▦', result: '✓' };
+const TILE_IC = { students: '⇪', test: '☑', mode: '⇄', labs: '▣', rooms: '▦', smd: '#', result: '✓' };
 const STEPS = [
   { id: 'students', label: 'Admission list' },
   { id: 'test', label: 'Test & papers' },
   { id: 'mode', label: 'Online / Offline' },
   { id: 'labs', label: 'Online seating' },
   { id: 'rooms', label: 'Offline seating' },
+  { id: 'smd', label: 'Paper codes for SMD sheet' },
   { id: 'result', label: 'Seating' },
 ];
 
@@ -664,7 +665,7 @@ export default function App() {
     const count = (m) => r.assigned.filter((x) => isGirl(x) && (x.Mode === 'Online') === (m === 'Online')).length;
     return { online: count('Online'), offline: count('Offline'), left: r.unseated.filter(isGirl).length, inRoom, filled };
   }
-  function run(newSeed, list) {
+  function run(newSeed, list, to = 'smd') {
     const cbOf = {};
     const units = list.filter((p) => p.done && p.slots.some((s) => s.batches.length))
       .flatMap((p) => timeGroupsOf(p).map((used, gi, all) => ({ p, used, top: used.some((s) => s.top), blocked: used.some((s) => s.top) ? blockedOf(p, used[0]) : null, unit: { id: `${p.id}-${gi}`, name: `${(p.name || '').trim() || `Test ${list.indexOf(p) + 1}`}${all.length > 1 ? ` · ${used.map((s) => slotName(p, s)).join(' + ')}` : ''}`, mode: '', two: false, shifts: shiftsOfTest(p, used) } })))
@@ -698,7 +699,7 @@ export default function App() {
         out.push({ paper: { ...unit, id: `${unit.id}-${kind}`, name: `${unit.name} · ${kind} seating` }, kind, index: out.length, result: part, batches: [...new Set(part.assigned.concat(part.unseated).map((x) => x.Batch))].map((b) => batchMap[b]).filter(Boolean), students: part.assigned.length + part.unseated.length, overlapsWith: overNames });
       }
     });
-    setResults(out); setSeed(newSeed); setView(0); setStep('result');
+    setResults(out); setSeed(newSeed); setView(0); setStep(to);
   }
   function prepare() {
     const list = test.papers.map((p) => (p.id === cur ? { ...p, done: true } : p));
@@ -767,7 +768,12 @@ export default function App() {
     if (noCourse && test.papers.some((p) => !p.courses.length)) setTest((t) => ({ ...t, papers: t.papers.map((p) => (p.courses.length ? p : { ...p, courses: ['Other'] })) }));
   }, [noCourse, test.papers]);
   const setupOk = !!adm && !!test.date && !!curP && paperOk(curP);
-  const canOpen = (id) => (id === 'students' ? true : step1Errors.length ? false : id === 'test' ? !!adm : id === 'mode' ? !!adm && !!test.date && papers.some(setupReady) : id === 'result' ? !!results : setupOk);
+  // Step 6: every batch in the seating needs a named paper code before the seating opens
+  const smdBatches = results ? [...new Set(results.flatMap((x) => x.result.assigned.concat(x.result.unseated).map((st) => st.Batch)))].sort(naturalCompare) : [];
+  const smdOwned = new Set(smdCodes.filter((c) => c.name.trim()).flatMap((c) => c.batches));
+  const smdMissing = smdBatches.filter((b) => !smdOwned.has(b));
+  const smdNoName = smdCodes.some((c) => c.batches.length && !c.name.trim());
+  const canOpen = (id) => (id === 'students' ? true : step1Errors.length ? false : id === 'test' ? !!adm : id === 'mode' ? !!adm && !!test.date && papers.some(setupReady) : id === 'smd' ? !!results : id === 'result' ? !!results && !smdMissing.length && !smdNoName : setupOk);
   const doneMark = (id) => (id === 'students' ? !!adm : id === 'test' ? !!test.date && papers.some(setupReady) : id === 'mode' ? papers.some((p) => p.done) : false);
   // what each step's scene shows: the real split and how full the chosen labs and rooms are
   const sceneTotals = papers.flatMap((p) => p.slots.map((s) => countSlot(p, s))).reduce((a, c) => ({ online: a.online + c.online, offline: a.offline + c.offline }), { online: 0, offline: 0 });
@@ -780,7 +786,7 @@ export default function App() {
   const landing = !started && !adm;
   const shown = STEPS.filter((s) => s.id !== 'labs' || labsNeeded || step === 'labs');
   const at = Math.max(0, shown.findIndex((s) => s.id === step));
-  const showSide = !landing && !!adm && step !== 'students' && step !== 'result';
+  const showSide = !landing && !!adm && step !== 'students' && step !== 'result' && step !== 'smd';
   const dir = at < lastAt.current ? 'back' : 'fwd';
   useEffect(() => { lastAt.current = at; }, [at]);
   return (
@@ -851,6 +857,7 @@ export default function App() {
             <FileCard title="Room and lab list" hint="Sheets Room_Capacity and LAB_Capacity · saved in this browser, upload again only when rooms change"
               loaded={<><b>{settings.roomFile || 'Built-in list'}</b><span>{pl(settings.rooms.length, 'room')} · {pl(settings.labs.length, 'lab')} · {labSeats} lab seats</span></>}
               onFile={onRoomFile} template={() => downloadTemplate('rooms')} download={downloadRoomList} />
+            <BuildingSettings settings={settings} setSettings={setSettings} />
             <div className="card rules-card">
               <b className="q-l">Seating rules <span className="muted small">· answer each one; nothing is chosen for you</span></b>
               <SeatRules settings={settings} setSettings={setSettings} students={adm?.students || []} />
@@ -899,10 +906,19 @@ export default function App() {
             back={() => setStep(labsNeeded ? 'labs' : 'mode')} next={prepare} label="Prepare seating" />
         )}
 
+        {step === 'smd' && results && (
+          <section>
+            <SmdCodes batches={smdBatches} codes={smdCodes} setCodes={setSmdCodes} />
+            {smdMissing.length > 0 && <p className="small bad">{pl(smdMissing.length, 'batch')} still without a paper code: {smdMissing.slice(0, 12).join(', ')}{smdMissing.length > 12 ? ', …' : ''}.</p>}
+            {smdNoName && <p className="small bad">Give every paper code a name.</p>}
+            <Nav back={() => setStep(isRpt ? 'mode' : offlineNeeded ? 'rooms' : 'labs')} next={() => setStep('result')} nextOk={!smdMissing.length && !smdNoName} nextLabel="Continue to seating"
+              hint={smdMissing.length || smdNoName ? 'Every batch needs a paper code' : ''} />
+          </section>
+        )}
         {step === 'result' && results && (
           <ResultStep results={results} metaFor={metaFor} order={settings.buildingOrder} dateISO={test.date}
-            reshuffle={async () => { if (await askConfirm('Reshuffle every seat? The current seating is replaced.', 'Reshuffle')) run(Math.floor(Math.random() * 1e9), test.papers); }}
-            download={download} downloadBoard={downloadBoard} boardData={boardData} back={() => setStep('rooms')} smdCodes={smdCodes} setSmdCodes={setSmdCodes} />
+            reshuffle={async () => { if (await askConfirm('Reshuffle every seat? The current seating is replaced.', 'Reshuffle')) run(Math.floor(Math.random() * 1e9), test.papers, 'result'); }}
+            download={download} downloadBoard={downloadBoard} boardData={boardData} back={() => setStep('smd')} />
         )}
         {step === 'result' && results && papers.some((p) => !p.done) && (
           <div className="alert info"><span>{papers.map((p, i) => (p.done ? '' : `Test ${i + 1}`)).filter(Boolean).join(', ')}: seating not made yet.</span><button className="btn sm" onClick={() => setStep('test')}>Set up next paper</button></div>
@@ -915,7 +931,7 @@ export default function App() {
           </button>
           <div className="side-body">
             <SummaryBar adm={adm} papers={papers} appearing={appearing} groups={sumRows} special={special} kind={test.kind || 'PRT'}
-              rules={`${SEAT_ORDERS[settings.seatOrder] || 'Seat order not chosen'}${settings.seatOrder2 && !['mixed', 'roll'].includes(settings.seatOrder) ? `, then ${(SEAT_ORDERS[settings.seatOrder2] || '').toLowerCase()}` : ''} · girls rule ${settings.girlsLate?.on ? `from ${fmtTime(settings.girlsLate.after || '17:30')}` : 'off'} · brothers and sisters apart: ${settings.apart ? 'yes' : 'no'}`}
+              rules={`${SEAT_ORDERS[settings.seatOrder] || 'Seat order not chosen'}${settings.seatOrder2 && settings.seatOrder !== 'roll' ? `, then ${(SEAT_ORDERS[settings.seatOrder2] || '').toLowerCase()}` : ''} · girls rule ${settings.girlsLate?.on ? `from ${fmtTime(settings.girlsLate.after || '17:30')}` : 'off'} · brothers and sisters apart: ${settings.apart ? 'yes' : 'no'}`}
               results={step === 'result' ? results : null} goRules={() => setStep('students')} />
           </div>
         </aside>
@@ -2095,24 +2111,6 @@ function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne
           </div>
         );
       })}
-      <details className="fold">
-        <summary>Building fill order, girls allowed, capacities and room list</summary>
-        <ol className="order">
-          {settings.buildingOrder.map((b, i) => (
-            <li key={b}>
-              <span className="order-n">{i + 1}</span>
-              <span className="order-name">{b}</span>
-              <span className="muted small">{roomsIn(b).reduce((a, r) => a + Number(r.capacity), 0)} seats</span>
-              <label className="far"><input type="checkbox" checked={settings.girlsOk[b] !== false} onChange={() => toggleGirls(b)} /> Girls allowed</label>
-              <button className="iconbtn" onClick={() => move(i, -1)} aria-label={`Move ${b} up`} disabled={i === 0}>▲</button>
-              <button className="iconbtn" onClick={() => move(i, 1)} aria-label={`Move ${b} down`} disabled={i === settings.buildingOrder.length - 1}>▼</button>
-            </li>
-          ))}
-        </ol>
-        <RoomTable title="Classrooms (offline)" kind="rooms" list={settings.rooms} edit={editRoom} use={settings.buildingOrder} />
-        <RoomTable title="Computer labs (online)" kind="labs" list={settings.labs} edit={editRoom} use={settings.buildingOrder} labs />
-        <button className="btn ghost danger" onClick={async () => { if (await askConfirm('Reset buildings, rooms, capacities, girls settings and groups to the built-in lists?', 'Reset', true)) setSettings(freshSettings()); }}>{Ico.bin}Reset to built-in lists</button>
-      </details>
       <div className="ctabar">
         <div><b>Buildings</b><span className="muted">{`All papers: ${[...new Set(p.slots.flatMap((x) => x.buildings || []))].join(', ') || 'none yet'}`}</span></div>
         <div className="cta-row">
@@ -2121,6 +2119,37 @@ function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne
         </div>
       </div>
     </section>
+  );
+}
+
+// Building fill order, girls allowed per building, and the room and lab lists (step 1: they belong to every test)
+function BuildingSettings({ settings, setSettings }) {
+  const editRoom = (kind, i, patch) => setSettings((s) => ({ ...s, [kind]: s[kind].map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
+  const move = (i, d) => setSettings((s) => {
+    const o = s.buildingOrder.slice(); const j = i + d;
+    if (j < 0 || j >= o.length) return s;
+    [o[i], o[j]] = [o[j], o[i]]; return { ...s, buildingOrder: o };
+  });
+  const toggleGirls = (b) => setSettings((s) => ({ ...s, girlsOk: { ...s.girlsOk, [b]: s.girlsOk[b] === false } }));
+  return (
+    <details className="fold">
+      <summary>Building fill order, girls allowed, capacities and room list</summary>
+      <ol className="order">
+        {settings.buildingOrder.map((b, i) => (
+          <li key={b}>
+            <span className="order-n">{i + 1}</span>
+            <span className="order-name">{b}</span>
+            <span className="muted small">{settings.rooms.filter((r) => r.building === b && r.enabled !== false).reduce((a, r) => a + Number(r.capacity || 0), 0)} seats</span>
+            <label className="far"><input type="checkbox" checked={settings.girlsOk[b] !== false} onChange={() => toggleGirls(b)} /> Girls allowed</label>
+            <button className="iconbtn" onClick={() => move(i, -1)} aria-label={`Move ${b} up`} disabled={i === 0}>▲</button>
+            <button className="iconbtn" onClick={() => move(i, 1)} aria-label={`Move ${b} down`} disabled={i === settings.buildingOrder.length - 1}>▼</button>
+          </li>
+        ))}
+      </ol>
+      <RoomTable title="Classrooms (offline)" kind="rooms" list={settings.rooms} edit={editRoom} use={settings.buildingOrder} />
+      <RoomTable title="Computer labs (online)" kind="labs" list={settings.labs} edit={editRoom} use={settings.buildingOrder} labs />
+      <button className="btn ghost danger" onClick={async () => { if (await askConfirm('Reset buildings, rooms, capacities, girls settings and groups to the built-in lists?', 'Reset', true)) setSettings(freshSettings()); }}>{Ico.bin}Reset to built-in lists</button>
+    </details>
   );
 }
 
@@ -2178,11 +2207,13 @@ function SeatRules({ settings, setSettings, students }) {
           <option value="" disabled>Choose a seat order…</option>
           {Object.entries(SEAT_ORDERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
-        {order && !['mixed', 'roll'].includes(order) && (
-          <select value={settings.seatOrder2 || ''} onChange={(e) => setSettings((x) => ({ ...x, seatOrder2: e.target.value }))} aria-label="Second seat order">
-            <option value="">then by roll number</option>
-            {Object.entries(SEAT_ORDERS).filter(([k]) => !['mixed', 'roll', order].includes(k)).map(([k, l]) => <option key={k} value={k}>then by {l.toLowerCase()}</option>)}
-          </select>
+        {order && order !== 'roll' && (
+          <label className="rule-then"><span className="muted small">then by <em>(optional, second rule)</em></span>
+            <select value={settings.seatOrder2 || ''} onChange={(e) => setSettings((x) => ({ ...x, seatOrder2: e.target.value }))} aria-label="Second seat order">
+              <option value="">{order === 'mixed' ? 'Roll number inside each batch' : 'Roll number'}</option>
+              {Object.entries(SEAT_ORDERS).filter(([k]) => !['mixed', 'roll', order].includes(k)).map(([k, l]) => <option key={k} value={k}>{l}{order === 'mixed' ? ' inside each batch' : ''}</option>)}
+            </select>
+          </label>
         )}
       </div>
       {COL[order] && students.length > 0 && (() => {
@@ -2384,7 +2415,7 @@ function SmdCodes({ batches, codes, setCodes }) {
   const named = list.some((c) => c.name.trim() && c.batches.length);
   return (
     <div className="card smdcodes">
-      <div className="smd-head"><b>Paper codes for the SMD sheet</b><span className="muted small">{named ? (left.length ? `${pl(left.length, 'batch')} without a code: they go under “No paper code”` : 'Every batch has a paper code') : 'Add each paper code and tick its batches. Left empty, the SMD sheet counts by phase.'}</span></div>
+      <div className="smd-head"><b>Paper codes for the SMD sheet</b><span className="muted small">{left.length ? 'Add each paper code and tick its batches. Every batch needs a code before the seating opens.' : 'Every batch has a paper code'}</span></div>
       {list.map((c, i) => (
         <div className="smd-row" key={i}>
           <div className="row"><input type="text" placeholder="Paper code, e.g. P1" value={c.name} onChange={(e) => set(i, { name: e.target.value })} aria-label={`Paper code ${i + 1}`} />
@@ -2401,7 +2432,7 @@ function SmdCodes({ batches, codes, setCodes }) {
   );
 }
 
-function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoard, boardData = [], back, dateISO, smdCodes = [], setSmdCodes }) {
+function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoard, boardData = [], back, dateISO }) {
   const [menu, setMenu] = useState(false);
   const [board, setBoard] = useState(false);
   const [bld, setBld] = useState('*');
@@ -2436,7 +2467,6 @@ function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoar
         <div className="rhero-art"><Seats3D full missing={unseated.length} /></div>
       </div>
       {!ok && <div className="alert bad"><span>They are in the Not_Seated sheet with the reason. Add a building or room and prepare again.</span><button className="btn sm" onClick={back}>Add rooms</button></div>}
-      <SmdCodes batches={[...new Set(all.map((x) => x.Batch))].sort(naturalCompare)} codes={smdCodes} setCodes={setSmdCodes} />
       <div className="ractions">
         <button className="btn cta xl" onClick={download} disabled={!files} title="Seating plan, student list, attendance, SMD, room layout and master list in one Excel file">{Ico.down}Download seating sheet</button>
         <div className="menu">

@@ -231,10 +231,11 @@ export const SEAT_ORDERS = {
   mixed: 'Mixed batches', roll: 'Roll number', name: 'Student name (A to Z)', father: "Father's name (A to Z)", dob: 'Date of birth (oldest first)', contact: 'Contact number',
 };
 export function orderSeats(list, how, then = '') {
-  if (how === 'mixed' || !SEAT_ORDERS[how]) return mixBatches(list);
-  if (how === 'roll') return list;
   const txt = (k) => (a, b) => String(a[k] || '~').localeCompare(String(b[k] || '~'), undefined, { sensitivity: 'base', numeric: true });
   const cmp = { name: txt('Student_Name'), father: txt('Father_Name'), contact: txt('Contact_Number'), dob: (a, b) => (dobKey(a.DOB) - dobKey(b.DOB)) || 0 };
+  // Mixed batches with a second rule: inside each batch the students follow that rule, then the batches are mixed
+  if (how === 'mixed' || !SEAT_ORDERS[how]) return mixBatches(then && cmp[then] ? list.slice().sort((a, b) => cmp[then](a, b) || naturalCompare(a.Roll_Number, b.Roll_Number)) : list);
+  if (how === 'roll') return list;
   // Two layers: sort by the first choice; students equal on it are sorted by the second (then by roll number)
   const f1 = cmp[how], f2 = then && then !== how ? cmp[then] : null;
   return list.slice().sort((a, b) => f1(a, b) || (f2 ? f2(a, b) : 0) || naturalCompare(a.Roll_Number, b.Roll_Number));
