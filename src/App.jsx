@@ -105,6 +105,9 @@ const windowOf = (p) => {
   const sh = shiftsOf(p), on = onlineOf(p);
   return { start: hhmm(Math.min(...sh.map((x) => mins(x.start)), mins(on.start))), end: hhmm(Math.max(...sh.map((x) => mins(x.end)), mins(on.end))) };
 };
+// Two seatings at exactly the same time (same shifts) may share a room (each uses the other's empty seats). Seatings at
+// different times less than 30 minutes apart may not: the room must be empty for the next paper, so it is closed.
+const shiftKey = (list) => list.map((x) => `${x.start}-${x.end}`).sort().join(',');
 const clash = (x, y) => mins(x.start) < mins(y.end) + GAP && mins(y.start) < mins(x.end) + GAP;
 export const overlaps = (a, b) => a.id === b.id || shiftsOf(a).some((x) => shiftsOf(b).some((y) => clash(x, y)));
 const paperName = (p, i) => p.name || `Paper ${i + 1}`;
@@ -297,7 +300,10 @@ export default function App() {
     const bl = rows.flatMap((x) => x.blds || []);
     return new Set([...rows.flatMap((x) => x.labs || []), ...roomsOf(p).filter((r) => bl.includes(r.building)).map(roomKey)]);
   };
-  const blockedAt = (p, list) => { const out = new Set(); for (const t of p.slots.filter((x) => x.top)) if (list.some((s) => slotsClash(s, t))) for (const k of blockedOf(p, t)) out.add(k); return out.size ? out : null; };
+  // special batches' labs and buildings: at their own time, the shared ones give their empty seats; at another time less
+  // than 30 minutes away all of them are closed
+  const allOf = (p, t) => new Set([...(t.labs || []), ...roomsOf(p).filter((r) => (t.buildings || []).includes(r.building)).map(roomKey)]);
+  const blockedAt = (p, list) => { const out = new Set(); for (const t of p.slots.filter((x) => x.top)) if (list.some((s) => slotsClash(s, t))) { const same = list.every((s) => shiftKey(shiftsOfSlot(s)) === shiftKey(shiftsOfSlot(t))); for (const k of same ? blockedOf(p, t) : allOf(p, t)) out.add(k); } return out.size ? out : null; };
   // A time that overlaps the special batches' own seating never counts (or uses) their blocked labs and rooms
   const blockedFor = (s, p) => (p && !s.top ? blockedAt(p, [s]) : null);
   const notBlocked = (s, p, list) => { const b = blockedFor(s, p); return b ? list.filter((r) => !b.has(roomKey(r))) : list; };
@@ -390,10 +396,11 @@ export default function App() {
     for (const y of allSlots) {
       if (y === x) break;
       if (!x.shifts.some((a) => y.shifts.some((b) => clash(a, b)))) continue;
+      const same = shiftKey(x.shifts) === shiftKey(y.shifts);
       for (const kind of ['labs', 'rooms']) for (const r of plan[y.s.id][kind]) {
         if (!r.filled) continue;
         const k = roomKey(r), o = taken[kind][k];
-        taken[kind][k] = { filled: (o?.filled || 0) + r.filled, by: [...new Set([...(o?.by || []), y.name])] };
+        taken[kind][k] = { filled: same ? (o?.filled || 0) + r.filled : Math.max(o?.filled || 0, Number(r.capacity) + r.filled), by: [...new Set([...(o?.by || []), y.name])] };
       }
     }
     const freeOf = (list, kind) => list.map((r) => ({ ...r, capacity: Math.max(0, Number(r.capacity) - (taken[kind][roomKey(r)]?.filled || 0)) }));
@@ -668,9 +675,13 @@ export default function App() {
       const over = done.filter((d) => overlaps(d.unit, unit));
       // labs and rooms kept for special batches are closed to everyone else at that time, even the seats they leave empty
       for (const d of over) for (const k of d.blocked || []) taken[k] = 1e6;
-      for (const d of over) for (const room of d.result.usedRooms) {
-        const k = roomKey(room);
-        taken[k] = Math.max(taken[k] || 0, room.taken + room.used);
+      for (const d of over) {
+        const same = shiftKey(d.unit.shifts) === shiftKey(unit.shifts);
+        for (const room of d.result.usedRooms) {
+          const k = roomKey(room);
+          // same time: only the free seats; a different time less than 30 minutes away: the whole room is closed
+          taken[k] = same ? Math.max(taken[k] || 0, room.taken + room.used) : 1e6;
+        }
       }
       const result = allocate(...unitInput(p, used, taken, newSeed + i, cbOf));
       done.push({ unit, result, index: i, blocked });
@@ -1234,7 +1245,8 @@ export function topSepOf(p, r, phases, labsOn = []) {
     for (const s of slots.filter((x) => x.over.includes(k))) {
       const excl = [...new Set(s.rows.filter((x) => !x.share).flatMap((x) => x.labs))].reduce((a, l) => a + capOf(l), 0);
       const fill = s.rows.reduce((a, x) => a + (x.labs.length ? (s.mode === 'Both' ? Math.min(x.count, x.labs.reduce((b, l) => b + capOf(l), 0)) : x.count) : 0), 0);
-      v += Math.max(excl, fill);
+      const all = [...new Set(s.labs)].reduce((a, l) => a + capOf(l), 0);
+      v += shiftKey(shiftsOfTime(r, r.times[k])) === shiftKey(rowShifts(s)) ? Math.max(excl, fill) : all;
     }
     if (v) reserve[k] = v;
   });
@@ -1391,10 +1403,10 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
                     </div>
                     
                     {over > 0 && <p className="small bad">{pl(over, 'student')} more than the lab seats (batches added by hand). Add lab seats, or take a batch out.</p>}
-                    <SeatBoard s={sumSlot(p, s)} mode={r.mode} />
+                    <SeatBoard s={(() => { const x = sumSlot(p, s); return seatSummary({ online: x.online, offline: x.offline - x.overflow, labSeats: labSeats - kept(k), roomSeats: x.offlineSeats }); })()} mode={r.mode} />
                   </>
                 ) : <p className="muted small">No other batches at this time.</p>}
-                {sep && sep.slots.filter((t) => t.over.includes(k)).map((t) => <p key={t.batches.join()} className="small topnote">★ {t.batches.join(', ')} sit{t.batches.length === 1 ? 's' : ''} at {t.start} to {t.end}{t.two && t.s2 ? ` and ${t.s2.start} to ${t.s2.end}` : ''} in {[...t.labs.map((x) => x.replace('|', ' · ')), ...t.blds].join(', ')}: {t.rows.every((x) => x.share) ? 'their empty seats are used by this time' : t.rows.some((x) => x.share) ? 'partly kept for them' : 'kept for them only, this time uses the other labs and rooms'}.</p>)}
+                {sep && sep.slots.filter((t) => t.over.includes(k)).map((t) => <p key={t.batches.join()} className="small topnote">★ {t.batches.join(', ')} sit{t.batches.length === 1 ? 's' : ''} at {t.start} to {t.end}{t.two && t.s2 ? ` and ${t.s2.start} to ${t.s2.end}` : ''} in {[...t.labs.map((x) => x.replace('|', ' · ')), ...t.blds].join(', ')}: {shiftKey(shiftsOfTime(r, r.times[k])) !== shiftKey(rowShifts(t)) ? 'closed to this time (less than 30 minutes between the papers)' : t.rows.every((x) => x.share) ? 'their empty seats are used by this time' : t.rows.some((x) => x.share) ? 'partly kept for them' : 'kept for them only, this time uses the other labs and rooms'}.</p>)}
                 <AddBatch groups={sel} skip={here} onAdd={(b) => putAt(k, b)} label={`Time ${k + 1}`} />
               </div>
             );
