@@ -864,3 +864,40 @@ input[type=text], input[type=number], input[type=date], input[type=time], select
 .spec-status { margin: 8px 0 0; font-weight: 600; }
 .spec-next { margin-top: 10px; }
 .chip-btn:disabled { opacity: .4; cursor: not-allowed; }
+
+/* Summary (right side), Dec 2026 */
+.sum2 { display: grid; gap: 14px; }
+.shero { display: grid; gap: 2px; padding: 14px 16px; border-radius: 10px; background: #f3f5f7; border-left: 4px solid #c9ced6; }
+.shero.good { border-left-color: #02824F; background: #eef8f2; }
+.shero.bad { border-left-color: var(--red, #d93025); background: #fdf0ef; }
+.shero span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+.shero b { font-size: 26px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.shero small { font-size: 12.5px; color: var(--ink2); }
+.sgrp { display: grid; gap: 8px; }
+.sgrp h4 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.stime { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid #e6e8ec; border-radius: 10px; background: #fff; }
+.stime-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stime-h b { font-size: 14px; }
+.pill.good { background: #e3f4ea; color: #02824F; }
+.pill.warn { background: #fff4e0; color: #a05a00; }
+.pill.bad { background: #fde3e1; color: var(--red, #d93025); }
+.sbar { display: grid; gap: 4px; }
+.sbar-t { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--ink2); }
+.sbar-t b { font-variant-numeric: tabular-nums; color: var(--ink); }
+.sbar-t em { font-style: normal; font-weight: 400; color: var(--muted); }
+.sbar-b { height: 6px; border-radius: 3px; background: #edf0f3; overflow: hidden; }
+.sbar-b i { display: block; height: 100%; background: #02824F; border-radius: 3px; transition: width .4s ease; }
+.sbar.bad .sbar-b i { background: var(--red, #d93025); }
+.sbar-s { font-size: 12px; color: var(--muted); }
+.sbar.bad .sbar-s { color: var(--red, #d93025); }
+.sline { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; padding: 6px 0; border-bottom: 1px solid #f0f2f4; flex-wrap: wrap; }
+.sline b { font-variant-numeric: tabular-nums; }
+.sline.bad b { color: var(--red, #d93025); }
+.sline.good b { color: #02824F; }
+.sline.warn b { color: #a05a00; }
+/* Step 1 seating rules */
+.rules-card { display: grid; gap: 10px; }
+.rules { display: grid; gap: 10px; }
+.rule { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 10px; border-radius: 8px; }
+.rule.todo { background: #fff8e6; }
+.rule-l { font-size: 14px; flex: 1 1 260px; }

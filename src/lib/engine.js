@@ -176,8 +176,11 @@ export function allocate(students, config) {
 
     // 3. Everyone else, shuffled together, in building order. Inside a building, rooms kept for a group
     //    are used last, so their free seats are filled before anyone moves to the next building.
-    const pinned = new Set([...Object.values(config.pins || {}).flat(), ...(config.groupPins || []).flatMap((g) => g.keys || [])]);
-    const ordered = roomList.map((r, i) => ({ r, i }))
+    //    Rooms and labs kept for monitoring / due fee students are theirs only: nobody else sits there.
+    const P = config.pins || {};
+    const kept = new Set([...(P.Monitoring || []), ...(P['Due fee'] || [])]);
+    const pinned = new Set([...Object.entries(P).filter(([f]) => f !== 'Monitoring' && f !== 'Due fee').flatMap(([, v]) => v), ...(config.groupPins || []).flatMap((g) => g.keys || [])]);
+    const ordered = roomList.filter((r) => !kept.has(roomKey(r))).map((r, i) => ({ r, i }))
       .sort((a, b) => rank(a.r.building) - rank(b.r.building) || pinned.has(roomKey(a.r)) - pinned.has(roomKey(b.r)) || a.i - b.i)
       .map(({ r }) => r);
     // Online first: special batch students take lab seats before everyone else.

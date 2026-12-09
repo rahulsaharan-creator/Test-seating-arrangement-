@@ -8,16 +8,17 @@ import { parsePhaseList, groupPhases, seatSummary, fillPreview, rptFill, girlSwa
 import { useMotion, Num, Seats3D, DoneMark, Scene } from './motion.jsx';
 
 const loadExcel = () => import('exceljs').then((m) => m.default || m);
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const STORE = 'seating-settings-v1';
 const LAST = 'seating-last-test-v5';
-const GAP = 15; // minutes: papers closer than this count as overlapping (students leaving and arriving)
+const GAP = 30; // minutes: a room is used again only when the next paper starts at least 30 minutes after the last one ends
 
 const allBuildingsOf = (rooms, labs, order = []) => [...new Set([...order, ...rooms.map((r) => r.building), ...labs.map((r) => r.building)])];
 const freshSettings = () => {
   const rooms = JSON.parse(JSON.stringify(defaults.rooms));
   const labs = JSON.parse(JSON.stringify(defaults.labs)).map((l) => ({ ...l, girls: true }));
   const order = allBuildingsOf(rooms, labs, defaults.buildingOrder);
-  return { rooms, labs, buildingOrder: order, buildingsOn: order.slice(), girlsOk: {}, cbGroups: [], pins: {}, girlsLate: { on: true, after: '17:30' } };
+  return { rooms, labs, buildingOrder: order, buildingsOn: order.slice(), girlsOk: {}, cbGroups: [], pins: {}, girlsLate: { on: null, after: '17:30' }, seatOrder: '', apart: null };
 };
 function loadSettings() {
   try {
@@ -29,10 +30,22 @@ function loadSettings() {
       const labs = (s.labs || f.labs).map((l) => orig({ girls: true, ...l }));
       const rooms = s.rooms.map(orig);
       const order = allBuildingsOf(rooms, labs, s.buildingOrder || f.buildingOrder);
-      return { ...f, ...s, rooms, labs, buildingOrder: order, buildingsOn: s.buildingsOn || order.slice(), girlsLate: s.girlsLate || f.girlsLate };
+      // Seating rules and the rooms kept for monitoring / due fee students are never carried over: the operator
+      // answers them for every seating (nothing is pre-selected)
+      const { seatOrder, seatOrder2, apart, pins, phaseText, ...keep } = s;
+      return { ...f, ...keep, rooms, labs, buildingOrder: order, buildingsOn: s.buildingsOn || order.slice(), girlsLate: { on: null, after: (s.girlsLate && s.girlsLate.after) || '17:30' }, pins: {}, apart: null, seatOrder: '' };
     }
   } catch { /* storage unavailable or empty */ }
   return freshSettings();
+}
+// The admission list file is kept in this browser (IndexedDB) until the operator replaces or removes it
+const IDB = 'seating-files';
+const idb = () => new Promise((res, rej) => { const r = indexedDB.open(IDB, 1); r.onupgradeneeded = () => r.result.createObjectStore('files'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function fileSave(key, v) {
+  try { const db = await idb(); await new Promise((res, rej) => { const t = db.transaction('files', 'readwrite'); if (v == null) t.objectStore('files').delete(key); else t.objectStore('files').put(v, key); t.oncomplete = res; t.onerror = () => rej(t.error); }); } catch { /* storage unavailable */ }
+}
+async function fileLoad(key) {
+  try { const db = await idb(); return await new Promise((res) => { const g = db.transaction('files').objectStore('files').get(key); g.onsuccess = () => res(g.result || null); g.onerror = () => res(null); }); } catch { return null; }
 }
 const uid = () => Math.random().toString(36).slice(2, 8);
 // A test: its courses and one or more papers (stored as slots).
@@ -178,6 +191,9 @@ export default function App() {
   const [view, setView] = useState(0);
   const [started, setStarted] = useState(false);
   const [sumOpen, setSumOpen] = useState(false);
+  // Capacity changed on step 1 for rooms and labs kept for monitoring / due fee students (this session only)
+  const [pinCap, setPinCap] = useState({});
+  const [showErr, setShowErr] = useState(false);
   const lastAt = useRef(0);
   useMotion();
 
@@ -215,8 +231,8 @@ export default function App() {
   const courses = useMemo(() => [...new Set(batches.map((b) => b.course).filter((c) => String(c || '').trim()))].sort(naturalCompare), [batches]);
   // No Course column (or all empty): skip the course question, every batch sits under 'Other' and setup starts with phases
   const noCourse = batches.length > 0 && courses.length === 0;
-  const phaseList = useMemo(() => parsePhaseList(settings.phaseText || ''), [settings.phaseText]);
-  const phases = useMemo(() => groupPhases(batches, phaseList.phases), [batches, phaseList]);
+  // Phase = batch code without its trailing digits (the pasted phase list was removed from step 1)
+  const phases = useMemo(() => groupPhases(batches, []), [batches]);
 
   const papers = test.papers;
   const curP = papers.find((p) => p.id === cur) || null;
@@ -238,12 +254,18 @@ export default function App() {
   // Capacity changed for one test only: p.cap (classrooms) and p.labCap (labs) map a room key to its seats for that test.
   // base keeps the original capacity, shown in the Excel file. Other tests always start from the original room list.
   const withCap = (list, m) => (m ? list.map((r) => (m[roomKey(r)] != null ? { ...r, base: Number(r.capacity), capacity: Math.max(0, Number(m[roomKey(r)]) || 0) } : r)) : list);
-  const labsOf = (p) => withCap(labsOn, p && p.labCap);
-  const roomsOf = (p) => withCap(roomsOn, p && p.cap);
+  const labsOf = (p) => withCap(labsOn, { ...pinCap, ...((p && p.labCap) || {}) });
+  const roomsOf = (p) => withCap(roomsOn, { ...pinCap, ...((p && p.cap) || {}) });
   // Until the operator picks labs and buildings for a time slot, every lab and every building in use counts for the estimate
   // Rooms and labs kept for monitoring or due fee students are always part of the seating (and of every seat count),
   // even when their building is not ticked, so the counts match what the seating really uses.
   const pinKeys = new Set(['Monitoring', 'Due fee'].filter((f) => lists[f].length).flatMap((f) => settings.pins[f] || []));
+  // Rooms and labs kept for monitoring / due fee students are theirs only: no other student sits there at that time.
+  // So they never count as seats for the others, and students who have a kept seat of their kind (lab for online,
+  // classroom for offline) are not counted against the other seats either.
+  const labKeySet = new Set(settings.labs.map(roomKey));
+  const keptKind = (f, online) => (lists[f] || []).length > 0 && (settings.pins[f] || []).some((k) => labKeySet.has(k) === online);
+  const general = (list) => list.filter((r) => !pinKeys.has(roomKey(r)));
   // Labs and buildings picked for the test's special batches always belong to its seats
   // Special batch groups (p.special): each group = some of the marked special batches + the labs / buildings picked for them.
   // A group whose batches all sit offline uses its labs as offline seats; otherwise its labs are online seats.
@@ -260,9 +282,15 @@ export default function App() {
   const groupTop = (p, s, fn) => [...new Set(p.slots.filter((x) => (planOf(s).ids || [s.id]).includes(x.id)).flatMap((x) => fn(p, x)))];
   // RPT special batches seated separately: their labs and the rooms of their buildings are blocked for every other student
   // at their time (at other times those labs and rooms are free for everyone)
-  const blockedOf = (p, s) => new Set([...(s.labs || []), ...roomsOf(p).filter((r) => (s.buildings || []).includes(r.building)).map(roomKey)]);
+  // Only labs / buildings kept for one special batch ("only this batch") are blocked; shared ones give their empty seats away
+  const blockedOf = (p, s) => {
+    const rows = s.rows ? s.rows.filter((x) => !x.share) : [{ labs: s.labs || [], blds: s.buildings || [] }];
+    const bl = rows.flatMap((x) => x.blds || []);
+    return new Set([...rows.flatMap((x) => x.labs || []), ...roomsOf(p).filter((r) => bl.includes(r.building)).map(roomKey)]);
+  };
+  const blockedAt = (p, list) => { const out = new Set(); for (const t of p.slots.filter((x) => x.top)) if (list.some((s) => slotsClash(s, t))) for (const k of blockedOf(p, t)) out.add(k); return out.size ? out : null; };
   // A time that overlaps the special batches' own seating never counts (or uses) their blocked labs and rooms
-  const blockedFor = (s, p) => { const t = p && !s.top && p.slots.find((x) => x.top); return t && slotsClash(s, t) ? blockedOf(p, t) : null; };
+  const blockedFor = (s, p) => (p && !s.top ? blockedAt(p, [s]) : null);
   const notBlocked = (s, p, list) => { const b = blockedFor(s, p); return b ? list.filter((r) => !b.has(roomKey(r))) : list; };
   const slotLabs = (s, p) => notBlocked(s, p, s.labs ? labsOf(p).filter((l) => s.labs.includes(roomKey(l)) || pinKeys.has(roomKey(l)) || topLabsOf(p, s).includes(roomKey(l))) : labsOf(p));
   // Labs used for offline students (Offline seating step): never a lab the same test uses for online students
@@ -272,10 +300,14 @@ export default function App() {
   const sumSeats = (list) => list.reduce((a, r) => a + Number(r.capacity || 0), 0);
   const countSlot = (p, s) => {
     const c = { online: 0, offline: 0 };
-    for (const b of s.batches) for (const st of stuOf(s, b)) c[((s.mode === 'Both' && studentMode[st.Roll_Number]) || modeIn(p, s, b)) === 'Online' ? 'online' : 'offline']++;
+    for (const b of s.batches) for (const st of stuOf(s, b)) {
+      const on = ((s.mode === 'Both' && studentMode[st.Roll_Number]) || modeIn(p, s, b)) === 'Online';
+      if (flags[st.Roll_Number] && keptKind(flags[st.Roll_Number], on)) continue;
+      c[on ? 'online' : 'offline']++;
+    }
     return c;
   };
-  const sumSlot = (p, s) => seatSummary({ ...countSlot(p, s), labSeats: sumSeats(slotLabs(s, p)), roomSeats: sumSeats(slotRooms(s, p)) + sumSeats(slotOffLabs(s, p)) });
+  const sumSlot = (p, s) => seatSummary({ ...countSlot(p, s), labSeats: sumSeats(general(slotLabs(s, p))), roomSeats: sumSeats(general(slotRooms(s, p))) + sumSeats(general(slotOffLabs(s, p))) });
   const addUp = (list) => list.reduce((a, x) => { for (const k of Object.keys(x)) a[k] = (a[k] || 0) + x[k]; return a; }, {});
   const paperOk = (p) => !!(p.courses.length && p.slots.length && p.slots.every((s) => slotOk(s) && s.mode && s.phases.length && s.batches.length));
   // Test step done (everything but online or offline, which has its own step)
@@ -294,16 +326,34 @@ export default function App() {
   const appearingRolls = new Set(papers.flatMap((p) => p.slots.flatMap((s) => s.batches.flatMap((b) => stuOf(s, b).map((x) => x.Roll_Number)))));
   const appearing = appearingRolls.size;
   const flagCount = (f) => [...appearingRolls].filter((r) => flags[r] === f).length;
-  const curChoices = [...new Map([...labsOn.map((r) => ({ ...r, kind: 'Lab' })), ...roomsOn.map((r) => ({ ...r, kind: 'Room' }))].map((r) => [roomKey(r), r])).values()];
-  const curKeys = new Set(curChoices.map(roomKey));
-  const special = ['Monitoring', 'Due fee'].map((f) => ({ flag: f, n: flagCount(f), kept: (settings.pins[f] || []).some((k) => curKeys.has(k)) })).filter((x) => x.n);
+  // Step 1: rooms (offline) and labs (online) that can be kept for monitoring / due fee students, with step-1 capacity
+  const pinRooms = withCap(roomsOn, pinCap), pinLabs = withCap(labsOn, pinCap);
+  const pinSeatOf = new Map([...pinRooms, ...pinLabs].map((r) => [roomKey(r), Number(r.capacity) || 0]));
+  const admRolls = useMemo(() => new Set((adm?.students || []).map((x) => String(x.Roll_Number))), [adm]);
+  // Students of a list found in the admission list (a student on both lists is seated with the due fee students only)
+  const listNeed = (f) => { const due = new Set(lists['Due fee'].map(String)); return lists[f].filter((r) => admRolls.has(String(r)) && (f === 'Due fee' || !due.has(String(r)))).length; };
+  const keptSeats = (f) => (settings.pins[f] || []).reduce((a, k) => a + (pinSeatOf.get(k) || 0), 0);
+  const special = ['Monitoring', 'Due fee'].map((f) => ({ flag: f, n: flagCount(f), need: listNeed(f), seats: keptSeats(f), kept: keptSeats(f) > 0 })).filter((x) => x.n || x.need);
+  const setPinCapOf = (k, v) => setPinCap((m) => { const x = { ...m }; const base = [...roomsOn, ...labsOn].find((r) => roomKey(r) === k); if (base && Number(v) === Number(base.capacity)) delete x[k]; else x[k] = Math.max(0, Number(v) || 0); return x; });
+  // What stops Continue on step 1: seating rules not answered, monitoring / due fee students without enough kept seats
+  const step1Errors = [
+    ...(!settings.seatOrder ? ['Seating rules: choose the seat order.'] : []),
+    ...(settings.girlsLate?.on == null ? ['Seating rules: answer the RPT girls rule (Yes or No).'] : []),
+    ...(settings.apart == null ? ['Seating rules: answer “keep brothers and sisters apart” (Yes or No).'] : []),
+    ...['Monitoring', 'Due fee'].flatMap((f) => {
+      const need = lists[f].length ? listNeed(f) : 0, seats = keptSeats(f);
+      if (!need) return [];
+      if (!seats) return [`${f} students: no room or lab picked for ${pl(need, 'student')}.`];
+      return seats < need ? [`${f} students: ${pl(need, 'student')} but only ${pl(seats, 'seat')} picked. Pick ${need - seats} more seats (another room or lab, or a higher capacity).`] : [];
+    }),
+  ];
   // One unit per test: all its papers are seated together, in one seating, on the same labs and rooms.
   // Tests are grouped by time: tests that overlap share the labs and rooms.
   const allSlots = papers.flatMap((p, i) => timeGroupsOf(p).map((used, gi, all) => {
     const w = { start: hhmm(Math.min(...used.map((x) => mins(x.start)))), end: hhmm(Math.max(...used.map((x) => mins(x.two ? x.s2.end : x.end)))) };
     const shifts = used.flatMap(shiftsOfSlot);
     const labs = new Map(), rooms = new Map();
-    for (const x of used) { for (const l of slotLabs(x, p)) labs.set(roomKey(l), l); for (const r of slotRooms(x, p)) rooms.set(roomKey(r), r); for (const l of slotOffLabs(x, p)) rooms.set(roomKey(l), l); }
+    for (const x of used) { for (const l of general(slotLabs(x, p))) labs.set(roomKey(l), l); for (const r of general(slotRooms(x, p))) rooms.set(roomKey(r), r); for (const l of general(slotOffLabs(x, p))) rooms.set(roomKey(l), l); }
     return {
       p, s: used[0], used, w, shifts, name: `${(p.name || '').trim() || `Test ${i + 1}`}${all.length > 1 ? ` · ${used.map((x) => slotName(p, x)).join(' + ')}` : ''}`,
       c: addUp(used.map((x) => countSlot(p, x)).concat([{ online: 0, offline: 0 }])),
@@ -320,7 +370,7 @@ export default function App() {
     const c = addUp(g.items.map((x) => x.c).concat([{ online: 0, offline: 0 }]));
     const labs = new Map(), rooms = new Map();
     for (const x of g.items) { for (const l of x.labs) labs.set(roomKey(l), l); for (const r of x.rooms) rooms.set(roomKey(r), r); }
-    Object.assign(g, seatSummary({ ...c, labSeats: sumSeats([...labs.values()]), roomSeats: sumSeats([...rooms.values()]) }), { papers: g.items.flatMap((x) => x.used.map((y) => slotName(x.p, y))) });
+    Object.assign(g, seatSummary({ ...c, labSeats: sumSeats([...labs.values()]), roomSeats: sumSeats([...rooms.values()]) }), { papers: g.items.flatMap((x) => x.used.map((y) => slotName(x.p, y))), labsPicked: g.items.some((x) => x.labsSet), roomsPicked: g.items.some((x) => x.roomsSet) });
   }
   // Seat plan in seating order (time order): a test that overlaps an earlier test sees the lab and classroom seats the
   // earlier one fills. Papers of the same test never block each other's seats (they are seated together).
@@ -369,9 +419,11 @@ export default function App() {
   };
   const setRoomCap = (p, k, v) => setCaps(p.id, 'cap', roomsOn, (m) => { m[k] = Math.max(0, Number(v) || 0); });
   // Lab seats for one test: every lab by a percentage or by a number of seats per lab, or one lab by hand
-  const adjustLabs = (p, how, v) => setCaps(p.id, 'labCap', labsOn, (m, cur) => {
-    if (how === 'reset') { for (const k of Object.keys(m)) delete m[k]; return; }
-    for (const l of labsOn) m[roomKey(l)] = how === 'pct' ? pctOf(l, v) : Math.max(0, cur(l) + Math.trunc(v));
+  // keys: only these labs (the operator picks one or more labs); no keys = every lab
+  const adjustLabs = (p, how, v, keys = null) => setCaps(p.id, 'labCap', labsOn, (m, cur) => {
+    const use = keys ? labsOn.filter((l) => keys.includes(roomKey(l))) : labsOn;
+    if (how === 'reset') { for (const l of use) delete m[roomKey(l)]; return; }
+    for (const l of use) m[roomKey(l)] = how === 'pct' ? pctOf(l, v) : Math.max(0, cur(l) + Math.trunc(v));
   });
   const setLabCap = (p, k, v) => setCaps(p.id, 'labCap', labsOn, (m) => { m[k] = Math.max(0, Number(v) || 0); });
   const labSeats = sumSeats(labsOn);
@@ -383,11 +435,13 @@ export default function App() {
     setError(''); setNotice(''); setBusy('Reading admission list…');
     try {
       const ExcelJS = await loadExcel();
-      const r = await readAdmissions(ExcelJS, await file.arrayBuffer());
+      const buf = await file.arrayBuffer();
+      const r = await readAdmissions(ExcelJS, buf.slice(0));
       if (!r.students.length) throw new Error(`no Active students found${r.sheet ? ` on sheet “${r.sheet}”` : ''}${r.inactive ? ` (${r.inactive} rows are not marked Active in the Status column)` : ''}. Check that the Status column says Active, or use the Template link for the expected layout`);
-      setAdm({ ...r, fileName: file.name });
+      const savedAt = Date.now();
+      setAdm({ ...r, fileName: file.name, buf, savedAt });
+      fileSave('admission', { name: file.name, buf, savedAt });
       setResults(null);
-      const names = new Set(r.students.map((s) => s.Batch));
       setStudentMode({});
     } catch (e) { setError(`Could not read “${file.name}”: ${e.message}`); }
     setBusy('');
@@ -395,6 +449,39 @@ export default function App() {
   async function removeAdmission() {
     if (!(await askConfirm('Remove the admission list from this page? Your rooms and settings stay.', 'Remove', true))) return;
     setAdm(null); setStudentMode({}); setResults(null); setNotice(''); setCur(''); setStep('students');
+    fileSave('admission', null);
+  }
+  // The admission list stays in this browser until it is replaced or removed (like the Counselling Planner)
+  useEffect(() => {
+    let off = false;
+    fileLoad('admission').then(async (f) => {
+      if (!f || off) return;
+      try {
+        const ExcelJS = await loadExcel();
+        const r = await readAdmissions(ExcelJS, f.buf.slice(0));
+        if (!off && r.students.length) setAdm((a) => a || { ...r, fileName: f.name, buf: f.buf, savedAt: f.savedAt });
+      } catch { /* the saved file can no longer be read: ask for it again */ }
+    });
+    return () => { off = true; };
+  }, []);
+  // Download what is in use now: the admission list file as uploaded, and the room and lab list as an Excel file
+  // in the template layout (upload it again after changes)
+  const downloadAdmission = () => adm && adm.buf && saveBlob(new Blob([adm.buf], { type: XLSX }), adm.fileName || 'Admission_list.xlsx');
+  async function downloadRoomList() {
+    const ExcelJS = await loadExcel();
+    const wb = new ExcelJS.Workbook();
+    const sheet = (name, heads, rows) => {
+      const ws = wb.addWorksheet(name);
+      ws.columns = heads.map((h) => ({ header: h, key: h, width: Math.max(14, h.length + 4) }));
+      ws.getRow(1).font = { bold: true };
+      rows.forEach((r) => ws.addRow(r));
+    };
+    const floor = settings.rooms.some((r) => r.floor);
+    sheet('Room_Capacity', ['Building', 'Room No.', 'Seating Capacity', 'Note', ...(floor ? ['Floor'] : [])],
+      settings.rooms.map((r) => [r.building, r.room, Number(r.capacity), r.enabled === false && !/^self/i.test(r.note || '') ? 'Self' : r.note || '', ...(floor ? [r.floor || ''] : [])]));
+    sheet('LAB_Capacity', ['Building', 'Lab', 'Capacity', 'Total systems'],
+      settings.labs.map((l) => [l.building, l.room, Number(l.capacity), (String(l.note || '').match(/\d+/) || [''])[0]]));
+    saveBlob(new Blob([await wb.xlsx.writeBuffer()], { type: XLSX }), (settings.roomFile || 'Room_and_lab_list.xlsx').replace(/\.xlsx$/i, '') + '.xlsx');
   }
   async function onRoomFile(file) {
     if (!file) return;
@@ -426,7 +513,7 @@ export default function App() {
   // "Create seating for this test": labs and buildings are picked automatically (in fill order, just enough seats for
   // every online and offline student of all its papers, after seats used by an overlapping test), then the seating is
   // prepared at once. The operator can change labs or buildings afterwards on the Online / Offline seating steps.
-  function autoPick(p, used, blocked = null) {
+  function autoPick(p, used, blocked = null, chosen = null) {
     const gc = [addUp(used.map((s) => countSlot(p, s)).concat([{ online: 0, offline: 0 }]))];
     const c = { online: Math.max(0, ...gc.map((x) => x.online)) };
     const taken = { labs: {}, rooms: {} };
@@ -436,14 +523,16 @@ export default function App() {
     // Rooms and labs kept for monitoring or due fee students are used anyway: count them first
     const labs = [];
     const labsOnP = labsOf(p), roomsOnP = roomsOf(p);
-    let labSeats = labsOnP.filter((l) => pinKeys.has(roomKey(l))).reduce((a, l) => a + free(l, 'labs'), 0);
-    for (const l of labsOnP.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r.building) - rank(b.r.building) || a.i - b.i).map((x) => x.r)) {
+    let labSeats = 0;
+    // labs already chosen (special batches' own labs): only those seats count, the rest of the students go offline
+    if (chosen) labSeats = labsOnP.filter((l) => chosen.includes(roomKey(l))).reduce((a, l) => a + free(l, 'labs'), 0);
+    for (const l of chosen ? [] : labsOnP.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r.building) - rank(b.r.building) || a.i - b.i).map((x) => x.r)) {
       if (labSeats >= c.online) break;
       if (free(l, 'labs') > 0 && !pinKeys.has(roomKey(l)) && !(blocked && blocked.has(roomKey(l)))) { labs.push(roomKey(l)); labSeats += free(l, 'labs'); }
     }
     const offNeed = Math.max(0, ...gc.map((x) => x.offline + Math.max(0, x.online - labSeats)));
     const buildings = [];
-    let roomSeats = roomsOnP.filter((r) => pinKeys.has(roomKey(r))).reduce((a, r) => a + free(r, 'rooms'), 0);
+    let roomSeats = 0;
     for (const b of settings.buildingOrder.filter((x) => settings.buildingsOn.includes(x))) {
       if (roomSeats >= offNeed) break;
       const seats = roomsOnP.filter((r) => r.building === b && !pinKeys.has(roomKey(r)) && !(blocked && blocked.has(roomKey(r)))).reduce((a, r) => a + free(r, 'rooms'), 0);
@@ -462,8 +551,8 @@ export default function App() {
       const own = rpt && !g.some((s) => s.top);
       const labs = own ? [] : [...new Set(g.flatMap((s) => s.labs || []))], buildings = own ? [] : [...new Set(g.flatMap((s) => s.buildings || []))];
       const online = g.reduce((a, s) => a + countSlot(p, s).online, 0);
-      const blocked = own && topS && g.some((s) => slotsClash(s, topS)) ? blockedOf(p, topS) : null;
-      const pick = (online && !labs.length) || !buildings.length ? autoPick(p, g, blocked) : null;
+      const blocked = own && topS ? blockedAt({ ...p, slots: fresh }, g) : null;
+      const pick = (online && !labs.length) || !buildings.length ? autoPick(p, g, blocked, labs.length ? labs : null) : null;
       const sel = { labs: online && !labs.length ? pick.labs : labs, buildings: buildings.length ? buildings : pick.buildings };
       for (const s of g) patch[s.id] = sel;
     }
@@ -500,12 +589,13 @@ export default function App() {
     const studentModeAll = used.some((s) => s.mode === 'Both') ? studentMode : {};
     const pins = Object.fromEntries(Object.entries(settings.pins || {}).filter(([f]) => f !== 'Special batch' && f !== 'Top batch' && (!(f in lists) || lists[f].length)));
     // each special batch group sits first in its own labs and buildings (monitoring and due fee students keep their rooms)
-    const groupPins = (isRpt ? specGroups(p) : used.flatMap((s) => specGroups(p, s))).map((g, gi) => ({ name: `Special group ${gi + 1}`, keys: [...(g.labs || []), ...settings.rooms.filter((r) => (g.blds || []).includes(r.building)).map(roomKey)],
+    const topRows = used.filter((s) => s.top && s.rows).flatMap((s) => s.rows.map((x) => ({ batches: [x.batch], labs: x.labs, blds: x.blds })));
+    const groupPins = (topRows.length ? topRows : isRpt ? specGroups(p) : used.flatMap((s) => specGroups(p, s))).map((g, gi) => ({ name: `Special group ${gi + 1}`, keys: [...(g.labs || []), ...settings.rooms.filter((r) => (g.blds || []).includes(r.building)).map(roomKey)],
       rolls: g.batches.flatMap((b) => (studentsByBatch[b] || []).map((x) => x.Roll_Number)).filter((r) => !flags[r]) }));
     const cfg = {
-      rooms: [...withCap(settings.rooms, p.cap).map((r) => ({ ...r, enabled: !!r.enabled && roomKeys.has(roomKey(r)) })),
-        ...withCap(settings.labs, p.labCap).filter((l) => offKeys.has(roomKey(l))).map((l) => ({ ...l, enabled: !!l.enabled }))],
-      labs: withCap(settings.labs, p.labCap).map((l) => ({ ...l, enabled: !!l.enabled && labKeys.has(roomKey(l)) && !offKeys.has(roomKey(l)) })),
+      rooms: [...withCap(settings.rooms, { ...pinCap, ...(p.cap || {}) }).map((r) => ({ ...r, enabled: !!r.enabled && roomKeys.has(roomKey(r)) })),
+        ...withCap(settings.labs, { ...pinCap, ...(p.labCap || {}) }).filter((l) => offKeys.has(roomKey(l))).map((l) => ({ ...l, enabled: !!l.enabled }))],
+      labs: withCap(settings.labs, { ...pinCap, ...(p.labCap || {}) }).map((l) => ({ ...l, enabled: !!l.enabled && labKeys.has(roomKey(l)) && !offKeys.has(roomKey(l)) })),
       buildingOrder: settings.buildingOrder, girlsOk: settings.girlsOk,
       batchMode, studentMode: studentModeAll, flags: flagsOf(p, used), pins, groupPins, cbOf,
       seatOrder: settings.seatOrder || 'mixed', seatOrder2: settings.seatOrder2 || '', apart: !!settings.apart, seed: seedN, taken,
@@ -579,7 +669,6 @@ export default function App() {
     };
   };
 
-  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   const dayTitle = () => test.title || `${[...new Set((results || []).flatMap((x) => x.batches.map((b) => b.course)))].filter((c) => c && c !== 'Other').join(' & ') || 'Test'} Seating Arrangement`;
   // One Excel file for every paper of the day
   async function download() {
@@ -625,7 +714,7 @@ export default function App() {
     if (noCourse && test.papers.some((p) => !p.courses.length)) setTest((t) => ({ ...t, papers: t.papers.map((p) => (p.courses.length ? p : { ...p, courses: ['Other'] })) }));
   }, [noCourse, test.papers]);
   const setupOk = !!adm && !!test.date && !!curP && paperOk(curP);
-  const canOpen = (id) => (id === 'students' ? true : id === 'test' ? !!adm : id === 'mode' ? !!adm && !!test.date && papers.some(setupReady) : id === 'result' ? !!results : setupOk);
+  const canOpen = (id) => (id === 'students' ? true : step1Errors.length ? false : id === 'test' ? !!adm : id === 'mode' ? !!adm && !!test.date && papers.some(setupReady) : id === 'result' ? !!results : setupOk);
   const doneMark = (id) => (id === 'students' ? !!adm : id === 'test' ? !!test.date && papers.some(setupReady) : id === 'mode' ? papers.some((p) => p.done) : false);
   // what each step's scene shows: the real split and how full the chosen labs and rooms are
   const sceneTotals = papers.flatMap((p) => p.slots.map((s) => countSlot(p, s))).reduce((a, c) => ({ online: a.online + c.online, offline: a.offline + c.offline }), { online: 0, offline: 0 });
@@ -702,37 +791,39 @@ export default function App() {
           <section>
             <Scene kind="sheet" loaded={!!adm} />
             <FileCard title="Admission list" hint="Columns: Roll_Number, Student_Name, Gender, Course, Batch, Medium, Status"
-              loaded={adm && <><b>{adm.fileName}</b><span>{pl(adm.students.length, 'active student')} · {pl(batches.length, 'batch')}{adm.inactive ? ` · ${adm.inactive} inactive left out` : ''}{adm.duplicates ? ` · ${adm.duplicates} duplicate rolls skipped` : ''}</span></>}
-              onFile={onAdmission} onRemove={removeAdmission} template={() => downloadTemplate('admission')} big />
+              loaded={adm && <><b>{adm.fileName}</b><span>{pl(adm.students.length, 'active student')} · {pl(batches.length, 'batch')}{adm.inactive ? ` · ${adm.inactive} inactive left out` : ''}{adm.duplicates ? ` · ${adm.duplicates} duplicate rolls skipped` : ''}{adm.savedAt ? ` · kept in this browser since ${new Date(adm.savedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}</span></>}
+              onFile={onAdmission} onRemove={removeAdmission} template={() => downloadTemplate('admission')} download={adm && adm.buf ? downloadAdmission : null} big />
             {adm && !adm.students.some((x) => String(x.Gender || '').trim()) && <div className="alert warn"><span>The admission list has no Gender values, so every student counts as a boy: “Girls allowed” rules for buildings and labs cannot work. Add a Gender column (M / F) to use them.</span></div>}
             <FileCard title="Room and lab list" hint="Sheets Room_Capacity and LAB_Capacity · saved in this browser, upload again only when rooms change"
               loaded={<><b>{settings.roomFile || 'Built-in list'}</b><span>{pl(settings.rooms.length, 'room')} · {pl(settings.labs.length, 'lab')} · {labSeats} lab seats</span></>}
-              onFile={onRoomFile} template={() => downloadTemplate('rooms')} />
-            <details className="fold">
+              onFile={onRoomFile} template={() => downloadTemplate('rooms')} download={downloadRoomList} />
+            <div className="card rules-card">
+              <b className="q-l">Seating rules <span className="muted small">· answer each one; nothing is chosen for you</span></b>
+              <SeatRules settings={settings} setSettings={setSettings} students={adm?.students || []} />
+            </div>
+            <details className="fold" open={lists.Monitoring.length + lists['Due fee'].length > 0}>
               <summary>Monitoring and due fee students <span className="muted">· {lists.Monitoring.length} monitoring, {lists['Due fee'].length} due fee</span></summary>
               {(() => { const dueSet = new Set(lists['Due fee']); const both = lists.Monitoring.filter((r) => dueSet.has(r)).length; return both ? <p className="small warnt">{pl(both, 'student')} on both lists: seated with the due fee students only.</p> : null; })()}
               {['Monitoring', 'Due fee'].map((f) => (
                 <div className="card special" key={f}>
-                  <div className="special-head"><b>{f} students</b><span className="muted small">{pl(lists[f].length, 'roll number')}</span></div>
+                  <div className="special-head"><b>{f} students</b><span className="muted small">{pl(lists[f].length, 'roll number')}{lists[f].length && adm ? ` · ${listNeed(f)} in the admission list` : ''}</span></div>
                   <div className="special-list">
                     <RollBox rolls={lists[f]} onChange={(rolls) => setLists((l) => ({ ...l, [f]: rolls }))} label={`${f} roll numbers`} />
                     <RollUpload onFile={(file) => onRollFile(f, file)} />
                   </div>
-                  {lists[f].length > 0 && <PinPicker choices={curChoices} value={settings.pins[f] || []} onChange={(keys) => setSettings((x) => ({ ...x, pins: { ...x.pins, [f]: keys } }))} label={f} />}
+                  {lists[f].length > 0 && <PinPicker rooms={pinRooms} labs={pinLabs} order={settings.buildingOrder} value={settings.pins[f] || []} other={lists[f === 'Monitoring' ? 'Due fee' : 'Monitoring'].length ? settings.pins[f === 'Monitoring' ? 'Due fee' : 'Monitoring'] || [] : []}
+                    otherLabel={f === 'Monitoring' ? 'due fee' : 'monitoring'} need={listNeed(f)} setCap={setPinCapOf}
+                    onChange={(keys) => setSettings((x) => ({ ...x, pins: { ...x.pins, [f]: keys } }))} label={f} />}
                 </div>
               ))}
             </details>
-            <details className="fold">
-              <summary>Seating rules <span className="muted">· {SEAT_ORDERS[settings.seatOrder || 'mixed']}{!['mixed', 'roll'].includes(settings.seatOrder || 'mixed') && settings.seatOrder2 && settings.seatOrder2 !== settings.seatOrder ? `, then ${SEAT_ORDERS[settings.seatOrder2].toLowerCase()}` : ''}{settings.apart ? ' · brothers and sisters apart' : ''}{settings.girlsLate?.on !== false ? ` · no girls from ${fmtTime(settings.girlsLate?.after || '17:30')}` : ''}</span></summary>
-              <SeatRules settings={settings} setSettings={setSettings} students={adm?.students || []} />
-            </details>
-            <details className="fold">
-              <summary>Phase list {settings.phaseText ? <span className="muted">· in use</span> : null}</summary>
-              <textarea rows="5" placeholder={'Momentum | XA | XA1, XA2, XA3\nMomentum | XB | XB1, XB2'} value={settings.phaseText || ''}
-                onChange={(e) => setSettings((s) => ({ ...s, phaseText: e.target.value }))} aria-label="Phase list" />
-              {phaseList.issues.map((x) => <p key={x} className="muted small bad">{x}</p>)}
-            </details>
-            {adm && <Nav next={() => { setTest(initialTest()); setResults(null); setCur(''); setSmdCodes([]); setStep('test'); }} />}
+            {showErr && step1Errors.length > 0 && (
+              <div className="alert bad" role="alert"><span><b>Seating cannot start yet:</b>{step1Errors.map((e) => <Fragment key={e}><br />· {e}</Fragment>)}</span></div>
+            )}
+            {adm && <Nav next={() => {
+              if (step1Errors.length) { setShowErr(true); setTimeout(() => { const el = document.querySelector('.main .alert.bad'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 30); return; }
+              setShowErr(false); setTest(initialTest()); setResults(null); setCur(''); setSmdCodes([]); setStep('test');
+            }} />}
           </section>
         )}
 
@@ -740,17 +831,17 @@ export default function App() {
           <PaperStep key={step} part={step === 'mode' ? 'mode' : 'setup'} scene={step === 'mode' ? <Scene kind="split" online={sceneTotals.online} offline={sceneTotals.offline} /> : <Scene kind="calendar" date={test.date} time={firstSlot && firstSlot.start} />} setupReady={setupReady} goMode={() => setStep('mode')} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
             batchMap={batchMap} phaseBatches={phaseBatches} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode}
             sumSlot={sumSlot} paperOk={paperOk} start={startPaper} back={() => setStep(step === 'mode' ? 'test' : 'students')} labSeatsOf={labSeatsOf} labsOf={labsOf} adjustLabs={adjustLabs} setLabCap={setLabCap}
-            blds={settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b))} girlsRule={settings.girlsLate || { on: true, after: '17:30' }} noCourse={noCourse} roomsOf={roomsOf} />
+            blds={settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b))} girlsRule={settings.girlsLate || { on: null, after: '17:30' }} noCourse={noCourse} roomsOf={roomsOf} />
         )}
 
         {step === 'labs' && curP && (
-          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={labsOf(curP)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
+          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={general(labsOf(curP))} adjustLabs={(how, v, keys) => adjustLabs(curP, how, v, keys)} setLabCap={(k, v) => setLabCap(curP, k, v)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
             back={() => setStep('mode')} next={() => (offlineNeeded ? setStep('rooms') : prepare())} label={offlineNeeded ? 'Continue' : 'Prepare seating'} />
         )}
 
         {step === 'rooms' && curP && (
           <RoomStep scene={<Scene kind="rooms" n={roomScene.n} fill={roomScene.fill} />} p={curP} idx={curIdx} settings={settings} setSettings={setSettings} setSlot={setSlot} planOf={planOf}
-            roomsOn={roomsOf(curP)} labsOn={labsOf(curP)} girlsOf={(s) => girlsOf(curP, s)} topBlds={(s) => groupTop(curP, s, topBldsOf)} onRoomFile={onRoomFile} adjustCap={(...a) => adjustCap(curP, ...a)} setRoomCap={(...a) => setRoomCap(curP, ...a)}
+            roomsOn={general(roomsOf(curP))} labsOn={general(labsOf(curP))} adjustLabs={(how, v, keys) => adjustLabs(curP, how, v, keys)} setLabCap={(k, v) => setLabCap(curP, k, v)} girlsOf={(s) => girlsOf(curP, s)} topBlds={(s) => groupTop(curP, s, topBldsOf)} onRoomFile={onRoomFile} adjustCap={(...a) => adjustCap(curP, ...a)} setRoomCap={(...a) => setRoomCap(curP, ...a)}
             back={() => setStep(labsNeeded ? 'labs' : 'mode')} next={prepare} label="Prepare seating" />
         )}
 
@@ -769,7 +860,8 @@ export default function App() {
             <b>Summary</b><span>{Number(appearing).toLocaleString('en-IN')} appearing · {pl(adm.students.length, 'student')}</span><i aria-hidden="true">{sumOpen ? '▾' : '▴'}</i>
           </button>
           <div className="side-body">
-            <SummaryBar adm={adm} papers={papers} appearing={appearing} groups={timeGroups} special={special}
+            <SummaryBar adm={adm} papers={papers} appearing={appearing} groups={timeGroups} special={special} kind={test.kind || 'PRT'}
+              rules={`${SEAT_ORDERS[settings.seatOrder] || 'Seat order not chosen'}${settings.seatOrder2 && !['mixed', 'roll'].includes(settings.seatOrder) ? `, then ${(SEAT_ORDERS[settings.seatOrder2] || '').toLowerCase()}` : ''} · girls rule ${settings.girlsLate?.on ? `from ${fmtTime(settings.girlsLate.after || '17:30')}` : 'off'} · brothers and sisters apart: ${settings.apart ? 'yes' : 'no'}`}
               results={step === 'result' ? results : null} goRules={() => setStep('students')} />
           </div>
         </aside>
@@ -791,45 +883,85 @@ function Landing({ go }) {
   );
 }
 
-// Summary box at the top, always visible: each number with its own label.
-function SummaryBar({ adm, papers, appearing, groups, special, results, goRules }) {
+// Summary on the right: only what the operator needs to decide. Before seating: how many students sit, and for each
+// time whether the labs and classrooms are enough; monitoring / due fee seats; the seating rules. After seating: the
+// outcome in one line, then online / offline / without a seat, and each seating file.
+function SummaryBar({ adm, papers, appearing, groups, special, results, kind, rules, goRules }) {
   const n = (v) => Number(v || 0).toLocaleString('en-IN');
-  const Tile = ({ label, value, sub, tone = '', children }) => (
-    <div className={`tile ${tone}`}><span className="tile-l">{label}</span><b className="tile-v">{value}</b>{sub && <span className="tile-s">{sub}</span>}{children}</div>
+  const Bar = ({ label, need, have, note, shortText }) => {
+    const pct = have ? Math.min(100, Math.round((need / have) * 100)) : need ? 100 : 0;
+    const short = Math.max(0, need - have);
+    return (
+      <div className={`sbar ${short ? 'bad' : ''}`}>
+        <div className="sbar-t"><span>{label}</span><b>{n(need)} <em>/ {n(have)} seats</em></b></div>
+        <div className="sbar-b"><i style={{ width: `${pct}%` }} /></div>
+        <span className="sbar-s">{short ? shortText(short) : `${n(have - need)} seats free`}{note ? ` · ${note}` : ''}</span>
+      </div>
+    );
+  };
+  const sp = special.length > 0 && (
+    <div className="sgrp">
+      <h4>Monitoring and due fee</h4>
+      {special.map((x) => (
+        <div key={x.flag} className={`sline ${x.seats >= x.need && x.seats ? 'good' : 'bad'}`}>
+          <span>{x.flag}</span><b>{n(x.need)} students · {n(x.seats)} seats kept</b>
+          {(!x.seats || x.seats < x.need) && goRules && <button className="link small" onClick={goRules}>Pick their rooms</button>}
+        </div>
+      ))}
+    </div>
   );
-  const specials = special.map((x) => (
-    <Tile key={x.flag} label={`${x.flag} students`} value={n(x.n)} tone={x.kept ? 'good' : 'bad'}
-      sub={x.kept ? 'Room kept for them' : 'Not assigned a seat yet'}>
-      {!x.kept && goRules && <button className="link small" onClick={goRules}>Choose their rooms</button>}
-    </Tile>
-  ));
   if (results) {
     const all = results.flatMap((x) => x.result.assigned);
     const on = all.filter((s) => s.Mode === 'Online').length;
     const moved = results.reduce((a, x) => a + (x.result.movedOffline || 0), 0);
     const notSeated = results.reduce((a, x) => a + x.result.unseated.length, 0);
     return (
-      <div className="sumbox" role="status">
-        <Tile label="Students seated" value={<Num v={all.length} />} sub={`in ${pl(results.length, 'seating')}`} />
-        <Tile label="Online (labs)" value={<Num v={on} />} tone="good" sub="students in computer labs" />
-        <Tile label="Offline (classrooms)" value={<Num v={all.length - on} />} sub={moved ? `${n(moved)} moved from online, labs full` : 'students in classrooms'} />
-        <Tile label="Without a seat" value={<Num v={notSeated} />} tone={notSeated ? 'bad' : 'good'} sub={notSeated ? 'see the Not_Seated sheet' : 'everyone has a seat'} />
-        {specials}
+      <div className="sum2" role="status">
+        <div className={`shero ${notSeated ? 'bad' : 'good'}`}>
+          <span>{notSeated ? 'Seating made, with gaps' : 'Seating ready'}</span>
+          <b>{notSeated ? `${n(notSeated)} without a seat` : `All ${n(all.length)} seated`}</b>
+          <small>{notSeated ? 'See the Not_Seated sheet, add rooms or labs and prepare again' : `${pl(results.length, 'seating file')}`}</small>
+        </div>
+        <div className="sgrp">
+          <div className="sline"><span>Online · labs</span><b><Num v={on} /></b></div>
+          <div className="sline"><span>Offline · classrooms</span><b><Num v={all.length - on} /></b></div>
+          {moved > 0 && <div className="sline warn"><span>Moved offline (labs full)</span><b>{n(moved)}</b></div>}
+        </div>
+        <div className="sgrp">
+          <h4>Seating files</h4>
+          {results.map((x) => (
+            <div key={x.paper.id} className={`sline ${x.result.unseated.length ? 'bad' : ''}`}>
+              <span>{x.paper.name}</span><b>{n(x.result.assigned.length)}{x.result.unseated.length ? ` · ${n(x.result.unseated.length)} left` : ''}</b>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
+  const shortAll = groups.reduce((a, g) => a + g.offlineShort, 0);
   return (
-    <div className="sumbox" role="status">
-      <Tile label="Active students" value={<Num v={adm.students.length} />} sub={`${n(appearing)} appearing · ${pl(papers.reduce((a, p) => a + p.slots.length, 0), 'paper')}`} />
-      {!groups.length && <Tile label="Seats" value="–" sub="Tick batches to see online and offline seats" />}
-      {groups.map((g) => (
-        <Tile key={g.start} label={`${range(g)} · ${g.papers.join(', ')}`} value={<><Num v={g.online + g.offline - g.overflow} /> students</>} tone={g.offlineShort ? 'bad' : g.onlineShort ? 'warn' : 'good'}>
-          {g.online > 0 && <span className="tile-s"><b>Online:</b> {n(g.online - g.overflow)} / {n(g.onlineSeats)} lab seats · {g.onlineShort ? `${n(g.onlineShort)} go offline (labs full)` : `${n(g.onlineLeft)} free`}</span>}
-          {(g.offline > 0 || g.overflow > 0) && <span className="tile-s"><b>Offline:</b> {n(g.offline)} / {n(g.offlineSeats)} classroom seats · {g.offlineShort ? `${n(g.offlineShort)} without a seat` : `${n(g.offlineLeft)} free`}</span>}
-          {g.items.length > 1 && <span className="tile-s muted">{g.items.length} papers at this time share these labs and rooms</span>}
-        </Tile>
-      ))}
-      {specials}
+    <div className="sum2" role="status">
+      <div className={`shero ${groups.length && shortAll ? 'bad' : groups.length ? 'good' : ''}`}>
+        <span>Students in this {kind || 'test'}</span>
+        <b><Num v={appearing} /></b>
+        <small>of {n(adm.students.length)} active · {pl(papers.reduce((a, p) => a + p.slots.filter((s) => s.batches.length).length, 0), kind === 'RPT' ? 'time' : 'paper')}</small>
+      </div>
+      <div className="sgrp">
+        <h4>Seats at each time</h4>
+        {!groups.length && <p className="muted small">Pick phases and batches to see the seats.</p>}
+        {groups.map((g) => (
+          <div className="stime" key={g.start + g.end}>
+            <div className="stime-h"><b>{range(g)}</b><span className={`pill ${g.offlineShort ? 'bad' : g.onlineShort ? 'warn' : 'good'}`}>{g.offlineShort ? 'Short' : g.onlineShort ? 'Labs full' : 'Enough seats'}</span></div>
+            {g.online > 0 && <Bar label="Online · labs" need={g.online} have={g.onlineSeats} note={g.labsPicked ? '' : 'all labs, not picked yet'} shortText={(s) => `${n(s)} more than the labs: they sit offline`} />}
+            {(g.offline > 0) && <Bar label="Offline · classrooms" need={g.offline} have={g.offlineSeats} note={g.roomsPicked ? '' : 'all buildings, not picked yet'} shortText={(s) => `${n(s)} without a seat`} />}
+          </div>
+        ))}
+      </div>
+      {sp}
+      <div className="sgrp">
+        <h4>Seating rules</h4>
+        <p className="small">{rules}</p>
+      </div>
     </div>
   );
 }
@@ -845,7 +977,7 @@ function Head({ kicker, title, lead }) {
   );
 }
 
-function FileCard({ title, hint, loaded, onFile, onRemove, template, big }) {
+function FileCard({ title, hint, loaded, onFile, onRemove, template, download, big }) {
   const [over, setOver] = useState(false);
   const inp = useRef(null);
   return (
@@ -860,6 +992,7 @@ function FileCard({ title, hint, loaded, onFile, onRemove, template, big }) {
       <div className="fc-act">
         <button type="button" className={`btn ${loaded ? 'ghost' : 'primary'}`} onClick={() => inp.current.click()}>{Ico.upload}{loaded ? 'Replace' : 'Upload'}</button>
         <input ref={inp} hidden type="file" accept=".xlsx" onChange={(e) => { onFile(e.target.files[0]); e.target.value = ''; }} />
+        {download ? <button type="button" className="tpl" onClick={download} title={`Download the ${title.toLowerCase()} in use now`}>{Ico.down}Download</button> : null}
         {template ? <button type="button" className="tpl" onClick={template}>{Ico.down}Template</button> : <span />}
         {loaded && onRemove ? <button type="button" className="iconbtn danger" onClick={onRemove} aria-label={`Remove the ${title.toLowerCase()}`} title={`Remove the ${title.toLowerCase()}`}>{Ico.bin}</button> : <span />}
       </div>
@@ -890,7 +1023,7 @@ function PaperStep({ scene = null, part = 'setup', setupReady, goMode, goTest, t
   };
   const cardOf = (p, i) => (kind === 'RPT' ? (
     <RptCard key={p.id} part={part} p={p} i={i} n={test.papers.length} setPaper={setPaper} remove={() => removePaper(p.id)} courses={courses} phases={phases} sumSlot={sumSlot} ok={paperOk(p)} start={() => start(p)} top={topOf(p)} setTop={setTopOf(p)} blds={blds} noCourse={noCourse} rooms={roomsOf(p)} nOf={(b) => (studentsByBatch[b] || []).length}
-      labSeats={labSeatsOf(p)} labsOn={labsOf(p)} adjustLabs={(how, v) => adjustLabs(p, how, v)} setLabCap={(k, v) => setLabCap(p, k, v)}
+      labSeats={labSeatsOf(p)} labsOn={labsOf(p)} adjustLabs={(how, v, keys) => adjustLabs(p, how, v, keys)} setLabCap={(k, v) => setLabCap(p, k, v)}
       swapCtx={{ rule: girlsRule, studentsOf: (b) => (studentsByBatch[b] || []).map((x) => ({ roll: x.Roll_Number, girl: isGirl(x) })) }} />
   ) : (
     <PaperCard key={p.id} part={part} p={p} i={i} n={test.papers.length} setPaper={setPaper} setSlot={setSlot} remove={() => removePaper(p.id)}
@@ -1008,31 +1141,61 @@ export const lastTimeOf = (r) => {
 // The operator's own changes (r.pins: batches put at a time, r.outs: batches taken out of a time) always win.
 export function rptPlan(r, phases, cap, sep = null) {
   const batches = phases.filter((g) => r.phases.includes(g.key)).flatMap((g) => g.batches).filter((b) => !(sep && sep.batches.includes(b.batch)));
-  const fill = r.mode === 'Offline' ? 'equal' : (r.fill || 'labs');
+  const fill = r.mode === 'Offline' ? 'equal' : 'labs';
   return rptFill({ batches, n: r.times.length, cap, fill, noGirlsAt: -1, pins: r.pins || {}, outs: r.outs || {}, reserve: sep ? sep.reserve : {} });
 }
 const shiftsOfTime = (r, t) => [{ start: t.start, end: t.end }, ...(r.two && t.s2 ? [t.s2] : [])];
-// Special batches seated separately (p.topSep, asked at the top of the RPT card): their own seating with its own mode,
-// shifts, time and labs (or buildings). Their labs are blocked at every test time they overlap, so those times get only
-// the other labs' seats (reserve); at the other times those labs are free for everyone. null until every answer is in.
+// Special batches seated separately (p.topSep, asked at the top of the RPT card): each special batch is asked on its own
+// (p.topSep.rows[batch]: mode, shifts, time, labs or buildings, and whether other batches may use the seats it leaves
+// empty). Batches with the same mode and time sit in one seating, each in its own labs and buildings first.
+// A lab or building kept "only for this batch" is blocked for everyone else at every test time it overlaps; one shared
+// with other batches gives its empty seats to them. null until every special batch has every answer.
+export const topRowMissing = (t) => {
+  const miss = [];
+  if (!t || !t.mode) miss.push('online or offline');
+  if (!t || !t.start || !t.end || mins(t.end) <= mins(t.start)) miss.push('time');
+  else if (t.two && !(t.s2 && t.s2.start && t.s2.end && mins(t.s2.end) > mins(t.s2.start) && mins(t.s2.start) >= mins(t.end))) miss.push('shift 2 time');
+  if (t && t.mode && t.mode !== 'Offline' && !(t.labs || []).length) miss.push('labs');
+  if (t && t.mode && t.mode !== 'Online' && t.mode === 'Offline' && !(t.blds || []).length) miss.push('buildings');
+  if (t && t.share == null) miss.push('others in these labs or not');
+  return miss;
+};
+const rowShifts = (t) => [{ start: t.start, end: t.end }, ...(t.two && t.s2 ? [t.s2] : [])];
 export function topSepOf(p, r, phases, labsOn = []) {
-  const t = p.topSep;
-  if (!t || !t.on || !t.mode || !t.start || !t.end || mins(t.end) <= mins(t.start)) return null;
-  if (t.two && !(t.s2 && t.s2.start && t.s2.end && mins(t.s2.end) > mins(t.s2.start) && mins(t.s2.start) >= mins(t.end))) return null;
-  const labs = t.mode === 'Offline' ? [] : (t.labs || []), blds = t.mode === 'Online' ? [] : (t.blds || []);
-  if (t.mode !== 'Offline' && !labs.length) return null;
-  if (t.mode === 'Offline' && !blds.length) return null;
-  const list = phases.filter((g) => r.phases.includes(g.key)).flatMap((g) => g.batches).filter((b) => (p.top || []).includes(b.batch));
+  const T = p.topSep;
+  if (!T || !T.on) return null;
+  const info = Object.fromEntries(phases.filter((g) => r.phases.includes(g.key)).flatMap((g) => g.batches).map((b) => [b.batch, b]));
+  const list = (p.top || []).filter((b) => info[b]);
   if (!list.length) return null;
-  const mine = [{ start: t.start, end: t.end }, ...(t.two ? [t.s2] : [])];
-  const over = r.times.map((x, i) => (shiftsOfTime(r, x).some((a) => mine.some((b) => clash(a, b))) ? i : -1)).filter((i) => i >= 0);
-  const seats = labsOn.filter((l) => labs.includes(roomKey(l))).reduce((a, l) => a + Number(l.capacity || 0), 0);
-  return { mode: t.mode, two: !!t.two, start: t.start, end: t.end, s2: t.two ? t.s2 : null, labs, blds, over, seats,
-    batches: list.map((b) => b.batch), count: list.reduce((a, b) => a + b.count, 0), girls: list.some((b) => b.girls > 0),
-    reserve: Object.fromEntries(over.map((i) => [i, seats])) };
+  const rows = list.map((b) => ({ batch: b, ...((T.rows || {})[b] || {}) }));
+  if (rows.some((t) => topRowMissing(t).length)) return null;
+  const capOf = (k) => Number((labsOn.find((l) => roomKey(l) === k) || {}).capacity || 0);
+  const groups = new Map();
+  for (const t of rows) {
+    const key = [t.mode, t.start, t.end, t.two ? `${t.s2.start}-${t.s2.end}` : ''].join('|');
+    if (!groups.has(key)) groups.set(key, { mode: t.mode, two: !!t.two, start: t.start, end: t.end, s2: t.two ? t.s2 : null, rows: [] });
+    groups.get(key).rows.push({ batch: t.batch, labs: t.mode === 'Offline' ? [] : t.labs || [], blds: t.mode === 'Online' ? [] : t.blds || [], share: !!t.share, count: info[t.batch].count });
+  }
+  const slots = [...groups.values()].map((g) => ({
+    ...g, batches: g.rows.map((x) => x.batch), labs: [...new Set(g.rows.flatMap((x) => x.labs))], blds: [...new Set(g.rows.flatMap((x) => x.blds))],
+    over: r.times.map((x, i) => (shiftsOfTime(r, x).some((a) => rowShifts(g).some((b) => clash(a, b))) ? i : -1)).filter((i) => i >= 0),
+  }));
+  // Lab seats the other students cannot count on at each test time: every seat of a lab kept only for a special batch,
+  // and the seats a special batch fills in a lab it shares
+  const reserve = {};
+  r.times.forEach((_, k) => {
+    const excl = new Set(); let shared = 0;
+    for (const s of slots.filter((x) => x.over.includes(k))) for (const x of s.rows) {
+      if (!x.share) x.labs.forEach((l) => excl.add(l));
+      else shared += Math.min(x.count, x.labs.reduce((a, l) => a + capOf(l), 0));
+    }
+    const v = [...excl].reduce((a, l) => a + capOf(l), 0) + shared;
+    if (v) reserve[k] = v;
+  });
+  return { slots, batches: rows.map((t) => t.batch), reserve, count: rows.reduce((a, t) => a + info[t.batch].count, 0) };
 }
 // Girls rule (page 1, Seating rules): a time is late when any of its shifts starts at or after the cut-off
-export const lateTimes = (r, rule) => new Set(rule && rule.on !== false ? r.times.map((t, i) => (shiftsOfTime(r, t).some((x) => mins(x.start) >= mins(rule.after || '17:30')) ? i : -1)).filter((i) => i >= 0) : []);
+export const lateTimes = (r, rule) => new Set(rule && rule.on === true ? r.times.map((t, i) => (shiftsOfTime(r, t).some((x) => mins(x.start) >= mins(rule.after || '17:30')) ? i : -1)).filter((i) => i >= 0) : []);
 export function rptSlots(p, r, phases, cap, labsOn = [], ctx = null) {
   const sep = topSepOf(p, r, phases, labsOn);
   const { lists } = rptPlan(r, phases, cap, sep);
@@ -1048,9 +1211,9 @@ export function rptSlots(p, r, phases, cap, labsOn = [], ctx = null) {
       s2: r.two ? (t.s2 || { start: hhmm(mins(t.end) + 120), end: hhmm(mins(t.end) + 120 + mins(t.end) - mins(t.start)) }) : (old.s2 || newSlot(t.start, t.end).s2),
       batches: L.batches, parts: L.parts, rolls: L.rolls || null, online: r.mode === 'Both' ? L.batches : [],
       swap: sw && late.has(i) ? { girls: sw.girls, left: sw.left, girlBatches: sw.girlBatches, donors: sw.donors, cand: sw.cand } : null };
-  }).filter(Boolean).concat(sep ? [{ ...newSlot(sep.start, sep.end), id: `${p.id}-top`, top: true, name: 'Special batches', mode: sep.mode, phases: r.phases,
-    start: sep.start, end: sep.end, two: sep.two, s2: sep.s2 || newSlot(sep.start, sep.end).s2, batches: sep.batches, parts: {},
-    online: sep.mode === 'Both' ? sep.batches : [], labs: sep.labs, buildings: sep.blds, offLabs: [], roomsOff: [] }] : []);
+  }).filter(Boolean).concat(sep ? sep.slots.map((t) => ({ ...newSlot(t.start, t.end), id: `${p.id}-top-${t.batches[0]}`, top: true, name: `Special ${t.batches.join(', ')}`, mode: t.mode, phases: r.phases,
+    start: t.start, end: t.end, two: t.two, s2: t.s2 || newSlot(t.start, t.end).s2, batches: t.batches, parts: {}, rows: t.rows,
+    online: t.mode === 'Both' ? t.batches : [], labs: t.labs, buildings: t.blds, offLabs: [], roomsOff: [] })) : []);
 }
 // pins and outs are kept by time number: removing time k drops its entry and moves the later ones up
 const dropTime = (m, k) => Object.fromEntries(Object.entries(m || {}).filter(([i]) => Number(i) !== k).map(([i, v]) => [Number(i) > k ? Number(i) - 1 : Number(i), v]));
@@ -1095,7 +1258,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
   const anyGirls = mine.some((g) => g.batches.some((b) => b.girls > 0));
   const late = lateTimes(r, swapCtx && swapCtx.rule);
   const cutoff = swapCtx && swapCtx.rule ? swapCtx.rule.after || '17:30' : '17:30';
-  const byLabs = r.mode !== 'Offline' && (r.fill || 'labs') === 'labs';
+  const byLabs = r.mode !== 'Offline';
   const sep = r.phases.length && r.mode ? topSepOf(p, r, phases, labsOn) : null;
   const plan = r.phases.length && r.mode ? rptPlan(r, phases, labSeats, sep) : { lists: [], left: 0, leftBatches: [] };
   const kept = (k) => (sep && sep.reserve[k]) || 0;
@@ -1128,7 +1291,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
           </div>
         </div>
       )}
-      {part === 'mode' && r.phases.length > 0 && <TopSep p={p} r={r} setPaper={setPaper} sel={sel} info={info} labs={labsOn} blds={blds} sep={sep} cutoff={late.size ? cutoff : ''} />}
+      {part === 'mode' && r.phases.length > 0 && <TopSep p={p} r={r} setPaper={setPaper} sel={sel} info={info} labs={labsOn} blds={blds} rooms={rooms} sep={sep} cutoff={late.size ? cutoff : ''} />}
       {part === 'mode' && r.phases.length > 0 && (
         <div className="q">
           <b className="q-l">{noCourse ? 2 : 3}. Online or offline?{sepOn ? ' (all other students)' : ''}</b>
@@ -1149,12 +1312,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
             <button className={!r.two ? 'on' : ''} onClick={() => apply({ two: false, times: rptTimes(false), pins: {}, outs: {} })}>1 shift (4 times)</button>
             <button className={r.two ? 'on' : ''} onClick={() => apply({ two: true, times: rptTimes(true), pins: {}, outs: {} })}>2 shifts (same seat in both)</button>
           </div>
-          {r.mode !== 'Offline' && (
-            <div className="seg sm" role="group" aria-label="How to spread the batches">
-              <button className={byLabs ? 'on' : ''} onClick={() => apply({ fill: 'labs' })}>Fill the lab seats, the rest to the next time</button>
-              <button className={!byLabs ? 'on' : ''} onClick={() => apply({ fill: 'equal' })}>About equal students at each time</button>
-            </div>
-          )}
+          {r.mode !== 'Offline' && <p className="muted small">Each time is filled up to the lab seats; the rest go to the next time.</p>}
           {late.size > 0 && !anyGirls && <p className="small bad">Girls rule (no girls from {fmtTime(cutoff)}): the admission list has no girls marked (no Gender values), so it cannot work.</p>}
           {late.size > 0 && late.size === r.times.length && <p className="small bad">Every time starts at or after {fmtTime(cutoff)}, so the girls rule has no earlier time to move girls to.</p>}
           {manual && <p className="small">You moved batches by hand. <button className="link" onClick={() => apply({ pins: {}, outs: {} })}>Undo my changes</button></p>}
@@ -1190,7 +1348,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
                     <SeatBoard s={sumSlot(p, s)} mode={r.mode} />
                   </>
                 ) : <p className="muted small">No other batches at this time.</p>}
-                {sep && sep.over.includes(k) && <p className="small topnote">★ Special batches sit at {sep.start} to {sep.end}{sep.two ? ` and ${sep.s2.start} to ${sep.s2.end}` : ''}: {sep.mode === 'Offline' ? `buildings ${sep.blds.join(', ')}` : `${pl(sep.labs.length, 'lab')} (${sep.seats} seats)`}{sep.mode === 'Both' && sep.blds.length ? ` and ${sep.blds.join(', ')}` : ''} blocked for them, so this time uses the other {sep.mode === 'Offline' ? 'rooms' : 'labs'}.</p>}
+                {sep && sep.slots.filter((t) => t.over.includes(k)).map((t) => <p key={t.batches.join()} className="small topnote">★ {t.batches.join(', ')} sit{t.batches.length === 1 ? 's' : ''} at {t.start} to {t.end}{t.two && t.s2 ? ` and ${t.s2.start} to ${t.s2.end}` : ''} in {[...t.labs.map((x) => x.replace('|', ' · ')), ...t.blds].join(', ')}: {t.rows.every((x) => x.share) ? 'their empty seats are used by this time' : t.rows.some((x) => x.share) ? 'partly kept for them' : 'kept for them only, this time uses the other labs and rooms'}.</p>)}
                 <AddBatch groups={sel} skip={here} onAdd={(b) => putAt(k, b)} label={`Time ${k + 1}`} />
               </div>
             );
@@ -1213,21 +1371,22 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
   );
 }
 
-// RPT, asked at the top: seat the special batches separately? Yes: pick the special batches, then online or offline, 1 or 2
-// shifts, their time, and the labs (or buildings) they sit in. Those labs and rooms are blocked for every other student
-// at that time; the others sit in the other labs, and in the special batches' labs at the times the special batches are not there.
-function TopSep({ p, r, setPaper, sel, info, labs, blds, sep, cutoff }) {
+// RPT, asked at the top: seat the special batches separately? Yes: pick the special batches, then answer for each batch
+// on its own: online or offline, 1 or 2 shifts, its time, its labs (or buildings), and whether other batches may use
+// the seats it leaves empty there.
+function TopSep({ p, r, setPaper, sel, info, labs, blds, rooms = [], sep, cutoff }) {
   const t = p.topSep || {};
+  const rows = t.rows || {};
   const set = (v) => setPaper(p.id, { topSep: { ...t, ...v } });
-  const top = p.top || [];
+  const top = (p.top || []).filter((b) => info[b]);
+  const setRow = (b, v) => set({ rows: { ...rows, [b]: { ...(rows[b] || {}), ...v } } });
   const togB = (b) => setPaper(p.id, { top: top.includes(b) ? top.filter((x) => x !== b) : [...top, b] });
-  const tog = (field, k) => { const l = t[field] || []; set({ [field]: l.includes(k) ? l.filter((x) => x !== k) : [...l, k] }); };
   const n = top.reduce((a, b) => a + (info[b]?.count || 0), 0);
-  const tl = t.labs || [], tb = t.blds || [];
-  const seats = labs.filter((l) => tl.includes(roomKey(l))).reduce((a, l) => a + Number(l.capacity || 0), 0);
-  const len = t.start && t.end ? mins(t.end) - mins(t.start) : 180;
-  const s2For = (end) => ({ start: hhmm(mins(end) + 60), end: hhmm(mins(end) + 60 + len) });
-  const pickTime = (x) => set({ start: x.start, end: x.end, ...(t.two ? { s2: r.two && x.s2 ? x.s2 : s2For(x.end) } : {}) });
+  // seats used by the batches above at a clashing time: a lab kept only for another batch at another seating is closed
+  const capL = Object.fromEntries(labs.map((l) => [roomKey(l), Number(l.capacity) || 0]));
+  const capB = Object.fromEntries(blds.map((b) => [b, rooms.filter((x) => x.building === b).reduce((a, x) => a + (Number(x.capacity) || 0), 0)]));
+  const sameSeating = (a, b) => a.mode === b.mode && a.start === b.start && a.end === b.end && !!a.two === !!b.two && (!a.two || (a.s2 && b.s2 && a.s2.start === b.s2.start && a.s2.end === b.s2.end));
+  const clashes = (a, b) => a.start && b.start && rowShifts(a).some((x) => rowShifts(b).some((y) => clash(x, y)));
   return (
     <div className="q topsep">
       <b className="q-l">★ Seat special batches separately?</b>
@@ -1236,34 +1395,74 @@ function TopSep({ p, r, setPaper, sel, info, labs, blds, sep, cutoff }) {
         <button className={t.on !== true ? 'on' : ''} onClick={() => set({ on: false })}>No</button>
       </div>
       {t.on === true && <>
-        <b className="q-l">a. Special batches{top.length ? ` · ${pl(n, 'student')}` : ''}</b>
+        <b className="q-l">a. Special batches{top.length ? ` · ${pl(top.length, 'batch')} · ${pl(n, 'student')}` : ''}</b>
         {sel.map((g) => (
           <div className="chips" key={g.key}><span className="small muted">{g.phase}</span>
             {g.batches.map((b) => <button key={b.batch} type="button" className={`chip-btn ${top.includes(b.batch) ? 'on' : ''}`} onClick={() => togB(b.batch)}>{top.includes(b.batch) ? '★ ' : ''}{b.batch} <small>{b.count}</small></button>)}
           </div>
         ))}
-        <b className="q-l">b. Online or offline</b>
-        <div className="seg sm" role="group" aria-label="Special batches online or offline">
-          {[['Online', 'Online'], ['Offline', 'Offline'], ['Both', 'Both (labs first, the rest offline)']].map(([m, l]) => <button key={m} className={t.mode === m ? 'on' : ''} onClick={() => set({ mode: m })}>{l}</button>)}
-        </div>
-        <b className="q-l">c. Shifts</b>
-        <div className="seg sm" role="group" aria-label="Special batches shifts">
-          <button className={!t.two ? 'on' : ''} onClick={() => set({ two: false })}>1 shift</button>
-          <button className={t.two ? 'on' : ''} onClick={() => set({ two: true, s2: t.s2 || (t.end ? s2For(t.end) : null) })}>2 shifts (same seat in both)</button>
-        </div>
-        <b className="q-l">d. Time</b>
-        <div className="chips">{r.times.map((x, k) => <button key={k} type="button" className={`chip-btn ${t.start === x.start && t.end === x.end ? 'on' : ''}`} onClick={() => pickTime(x)}>Same as Time {k + 1} · {x.start} to {x.end}</button>)}</div>
-        <TimeRow label={t.two ? 'Shift 1' : 'Time'} value={{ start: t.start || '', end: t.end || '' }} onChange={(v) => set(v)} />
-        {t.two && <TimeRow label="Shift 2" value={t.s2 || { start: '', end: '' }} onChange={(v) => set({ s2: { ...(t.s2 || {}), ...v } })} />}
-        {sep && sep.over.length > 0 && <p className="small">Overlaps {sep.over.map((i) => `Time ${i + 1}`).join(' and ')}: the labs and rooms picked below are blocked for the other students at that time.</p>}
-        {sep && sep.girls && cutoff && [sep.start, ...(sep.s2 ? [sep.s2.start] : [])].some((x) => mins(x) >= mins(cutoff)) && <p className="small bad">A special batch has girls and this time starts at or after {fmtTime(cutoff)} (girls rule). Pick an earlier time.</p>}
-        {t.mode && <>
-          <b className="q-l">e. {t.mode === 'Offline' ? 'Buildings' : t.mode === 'Both' ? 'Labs, then buildings for the rest' : 'Labs'} where they sit</b>
-          {t.mode !== 'Offline' && <div className="chips"><span className="small muted">Labs</span>{labs.map((l) => { const k = roomKey(l); return <button key={k} type="button" className={`chip-btn ${tl.includes(k) ? 'on' : ''}`} onClick={() => tog('labs', k)}>{l.building} · {l.room} <small>{l.capacity}</small></button>; })}</div>}
-          {t.mode !== 'Online' && <div className="chips"><span className="small muted">Buildings</span>{blds.map((b) => <button key={b} type="button" className={`chip-btn ${tb.includes(b) ? 'on' : ''}`} onClick={() => tog('blds', b)}>{b}</button>)}</div>}
-          {t.mode !== 'Offline' && tl.length > 0 && <p className={`small ${seats < n ? 'bad' : ''}`}>{seats} lab seats picked for {pl(n, 'student')}{seats < n ? `: ${n - seats} will sit offline${t.mode === 'Online' ? ' (buildings picked automatically)' : ''}` : ''}.</p>}
-        </>}
-        {!sep && <p className="small bad">Still to answer: {[!top.length && 'special batches', !t.mode && 'online or offline', !(t.start && t.end) && 'time', t.mode && t.mode !== 'Offline' && !tl.length && 'labs', t.mode === 'Offline' && !tb.length && 'buildings'].filter(Boolean).join(', ') || 'check the times'}.</p>}
+        {top.map((b, i) => {
+          const x = rows[b] || {};
+          const cnt = info[b]?.count || 0;
+          const prev = i > 0 ? rows[top[i - 1]] : null;
+          const len = x.start && x.end ? mins(x.end) - mins(x.start) : 180;
+          const s2For = (end) => ({ start: hhmm(mins(end) + 60), end: hhmm(mins(end) + 60 + len) });
+          const pickTime = (tm) => setRow(b, { start: tm.start, end: tm.end, ...(x.two ? { s2: r.two && tm.s2 ? tm.s2 : s2For(tm.end) } : {}) });
+          // free seats left by the batches above that sit at a clashing time
+          const freeL = { ...capL }, freeB = { ...capB }, closed = new Set();
+          top.slice(0, i).forEach((ob) => {
+            const o = rows[ob] || {};
+            if (!o.mode || !clashes(o, x)) return;
+            let need = info[ob]?.count || 0;
+            for (const k of o.mode === 'Offline' ? [] : o.labs || []) { const u = Math.min(freeL[k] || 0, need); freeL[k] -= u; need -= u; if (!o.share && !sameSeating(o, x)) closed.add(k); }
+            for (const k of o.mode === 'Online' ? [] : o.blds || []) { const u = Math.min(freeB[k] || 0, need); freeB[k] -= u; need -= u; if (!o.share && !sameSeating(o, x)) closed.add(`B:${k}`); }
+          });
+          const xl = x.labs || [], xb = x.blds || [];
+          const seats = xl.reduce((a, k) => a + Math.max(0, freeL[k] || 0), 0) + (x.mode === 'Online' ? 0 : xb.reduce((a, k) => a + Math.max(0, freeB[k] || 0), 0));
+          const miss = topRowMissing(x);
+          const late = x.start && cutoff && (info[b]?.girls || 0) > 0 && [x.start, ...(x.two && x.s2 ? [x.s2.start] : [])].some((v) => mins(v) >= mins(cutoff));
+          const over = x.start && x.end ? r.times.map((tm, k) => (shiftsOfTime(r, tm).some((a) => rowShifts(x).some((c) => clash(a, c))) ? k : -1)).filter((k) => k >= 0) : [];
+          const chip = (k, label, on, free, cap, field) => {
+            const shut = !on && (closed.has(field === 'labs' ? k : `B:${k}`) || free <= 0);
+            return <button key={k} type="button" disabled={shut} title={shut ? 'Kept for another special batch at this time, or full' : ''} className={`chip-btn ${on ? 'on' : ''}`}
+              onClick={() => { const l = x[field] || []; setRow(b, { [field]: l.includes(k) ? l.filter((y) => y !== k) : [...l, k] }); }}>{label} <small>{free < cap ? `${Math.max(0, free)} of ${cap} free` : `${cap} seats`}</small></button>;
+          };
+          return (
+            <div className="spec-group" key={b}>
+              <div className="spec-head"><b>★ {b}</b><span className="muted small">{pl(cnt, 'student')}{info[b]?.girls ? ` · ${info[b].girls} girls` : ''}</span><span className="grow" />
+                {prev && prev.mode && <button type="button" className="link small" onClick={() => setRow(b, { mode: prev.mode, two: prev.two, start: prev.start, end: prev.end, s2: prev.s2, share: prev.share })}>Same as {top[i - 1]}</button>}
+              </div>
+              <span className="small muted">b. Online or offline</span>
+              <div className="seg sm" role="group" aria-label={`${b} online or offline`}>
+                {[['Online', 'Online'], ['Offline', 'Offline'], ['Both', 'Both (labs first, the rest offline)']].map(([m, l]) => <button key={m} className={x.mode === m ? 'on' : ''} onClick={() => setRow(b, { mode: m })}>{l}</button>)}
+              </div>
+              <span className="small muted">c. Shifts</span>
+              <div className="seg sm" role="group" aria-label={`${b} shifts`}>
+                <button className={!x.two ? 'on' : ''} onClick={() => setRow(b, { two: false })}>1 shift</button>
+                <button className={x.two ? 'on' : ''} onClick={() => setRow(b, { two: true, s2: x.s2 || (x.end ? s2For(x.end) : null) })}>2 shifts (same seat in both)</button>
+              </div>
+              <span className="small muted">d. Time</span>
+              <div className="chips">{r.times.map((tm, k) => <button key={k} type="button" className={`chip-btn ${x.start === tm.start && x.end === tm.end ? 'on' : ''}`} onClick={() => pickTime(tm)}>Same as Time {k + 1} · {tm.start} to {tm.end}</button>)}</div>
+              <TimeRow label={x.two ? 'Shift 1' : 'Time'} value={{ start: x.start || '', end: x.end || '' }} onChange={(v) => setRow(b, v)} />
+              {x.two && <TimeRow label="Shift 2" value={x.s2 || { start: '', end: '' }} onChange={(v) => setRow(b, { s2: { ...(x.s2 || {}), ...v } })} />}
+              {late && <p className="small bad">{b} has girls and this time starts at or after {fmtTime(cutoff)} (girls rule). Pick an earlier time.</p>}
+              {x.mode && <>
+                <span className="small muted">e. {x.mode === 'Offline' ? 'Buildings' : x.mode === 'Both' ? 'Labs, then buildings for the rest' : 'Labs'} where {b} sits</span>
+                {x.mode !== 'Offline' && <div className="chips"><span className="small muted">Labs</span>{labs.map((l) => { const k = roomKey(l); return chip(k, `${l.building} · ${l.room}`, xl.includes(k), freeL[k], capL[k], 'labs'); })}</div>}
+                {x.mode !== 'Online' && <div className="chips"><span className="small muted">Buildings</span>{blds.map((k) => chip(k, k, xb.includes(k), freeB[k], capB[k], 'blds'))}</div>}
+                <span className="small muted">f. Other batches in {xl.length + xb.length > 1 ? 'these labs and rooms' : 'this lab or room'} at that time?</span>
+                <div className="seg sm" role="group" aria-label={`Others in the seats of ${b}`}>
+                  <button className={x.share === false ? 'on' : ''} onClick={() => setRow(b, { share: false })}>No, only {b}</button>
+                  <button className={x.share === true ? 'on' : ''} onClick={() => setRow(b, { share: true })}>Yes, others can use the empty seats</button>
+                </div>
+                {xl.length + xb.length > 0 && <p className={`small ${seats < cnt ? 'bad' : 'good'}`}>{seats} seats picked for {pl(cnt, 'student')}{seats < cnt ? `: ${cnt - seats} more needed${x.mode === 'Online' ? ' (or they sit offline in buildings picked automatically)' : ''}` : ` · ${seats - cnt} empty${x.share ? ' (others can use them)' : ' (kept empty)'}`}.</p>}
+              </>}
+              {over.length > 0 && x.share === false && <p className="small">Overlaps {over.map((k) => `Time ${k + 1}`).join(' and ')}: these labs and rooms are closed to the other batches then.</p>}
+              {miss.length > 0 && <p className="small bad">Still to answer for {b}: {miss.join(', ')}.</p>}
+            </div>
+          );
+        })}
+        {!top.length && <p className="small bad">Pick the special batches.</p>}
       </>}
     </div>
   );
@@ -1307,38 +1506,58 @@ function AddBatch({ groups, skip, onAdd, label }) {
   );
 }
 
-// Lab seats for an RPT test: the total at one time, and a way to raise (or lower) them: every lab by seats or %, or one lab
+// Lab seats for an RPT test: the total at one time, and a way to raise (or lower) them in the labs the operator picks
 function LabSeats({ labSeats, labsOn, adjustLabs, setLabCap }) {
-  const [num, setNum] = useState('');
-  const [pct, setPct] = useState('');
   const base = labsOn.reduce((a, l) => a + Number(l.base ?? l.capacity), 0);
   return (
     <div className="q">
       <b className="q-l">4. Lab seats</b>
       <p className="small"><b>{labSeats} lab seats</b> at one time in {pl(labsOn.length, 'lab')}{labSeats !== base ? ` (normally ${base}; changed for this test only)` : ''}.{!labsOn.length ? ' No labs in the room list: upload it on step 1.' : ''}</p>
-      {labsOn.length > 0 && (
-        <div className="captool">
-          <label className="small">Add <input className="cap sm" type="number" placeholder="5" value={num} onChange={(e) => setNum(e.target.value)} aria-label="Seats to add to every lab" /> seats to every lab</label>
-          <button className="btn ghost sm" disabled={num === ''} onClick={() => { adjustLabs('num', Number(num)); setNum(''); }}>Apply</button>
-          <label className="small">or increase every lab by <input className="cap sm" type="number" placeholder="10" value={pct} onChange={(e) => setPct(e.target.value)} aria-label="Percent to add to normal lab capacity" /> %</label>
-          <button className="btn ghost sm" disabled={pct === ''} onClick={() => { adjustLabs('pct', Number(pct)); setPct(''); }}>Apply %</button>
-          {labSeats !== base && <button className="link small" onClick={() => adjustLabs('reset')}>Reset</button>}
+      <LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} />
+    </div>
+  );
+}
+
+// Change lab capacity for this test: pick one or more labs, then add a number of seats to each, or a % of its normal seats
+// (the same way as for buildings). Each lab can also be typed by hand.
+function LabCapTool({ labs, adjust, setOne, title = 'Change lab capacity for this test' }) {
+  const [sel, setSel] = useState([]);
+  const [pct, setPct] = useState('');
+  const [num, setNum] = useState('');
+  if (!labs.length) return null;
+  const keys = labs.map(roomKey);
+  const pick = sel.filter((k) => keys.includes(k));
+  const list = labs.filter((l) => pick.includes(roomKey(l)));
+  const seats = list.reduce((a, l) => a + Number(l.capacity), 0);
+  const base = list.reduce((a, l) => a + Number(l.base ?? l.capacity), 0);
+  const tog = (k) => setSel((x) => (x.includes(k) ? x.filter((y) => y !== k) : [...x, k]));
+  return (
+    <div className="captool multi">
+      <b className="small">{title}</b>
+      <div className="chips">
+        {labs.map((l) => { const k = roomKey(l), ch = Number(l.base ?? l.capacity) !== Number(l.capacity); return <button key={k} type="button" className={`chip-btn sm ${pick.includes(k) ? 'on' : ''}`} onClick={() => tog(k)}>{l.building} · {l.room} <small>{l.capacity}{ch ? ` (was ${l.base})` : ''}</small></button>; })}
+        <button type="button" className="link small" onClick={() => setSel(pick.length === keys.length ? [] : keys)}>{pick.length === keys.length ? 'Clear' : 'Select all'}</button>
+      </div>
+      {pick.length > 0 ? <span className="muted small">{pl(pick.length, 'lab')} picked: {seats} seats{seats !== base ? ` (normally ${base})` : ''}</span> : <span className="muted small">Pick the labs whose seats change.</span>}
+      <div className="row">
+        <label className="small">increase by <input className="cap sm" type="number" placeholder="10" value={pct} onChange={(e) => setPct(e.target.value)} aria-label="Percent to add to the normal seats of the picked labs" /> %</label>
+        <button className="btn ghost sm" disabled={pct === '' || !pick.length} onClick={() => { adjust('pct', Number(pct), pick); setPct(''); }}>Apply %</button>
+        <label className="small">or add <input className="cap sm" type="number" placeholder="5" value={num} onChange={(e) => setNum(e.target.value)} aria-label="Seats to add to every picked lab (minus to remove)" /> seats to each lab</label>
+        <button className="btn ghost sm" disabled={num === '' || !pick.length} onClick={() => { adjust('num', Number(num), pick); setNum(''); }}>Add seats</button>
+        {pick.length > 0 && seats !== base && <button className="link small" onClick={() => adjust('reset', 0, pick)}>Reset</button>}
+      </div>
+      <details className="fold inner">
+        <summary>Type the seats of one lab <span className="muted">· {pl(labs.length, 'lab')}</span></summary>
+        <div className="lab-list">
+          {labs.map((l) => (
+            <label key={roomKey(l)} className="lab-row on">
+              <span className="lab-name">{l.building} · {l.room}</span>
+              <input className="cap sm" type="number" min="0" value={l.capacity} onChange={(e) => setOne(roomKey(l), e.target.value)} aria-label={`Seats in ${l.building} ${l.room}`} />
+              {Number(l.base ?? l.capacity) !== Number(l.capacity) && <span className="muted small">normally {l.base}</span>}
+            </label>
+          ))}
         </div>
-      )}
-      {labsOn.length > 0 && (
-        <details className="fold">
-          <summary>Change one lab <span className="muted">· {pl(labsOn.length, 'lab')}</span></summary>
-          <div className="lab-list">
-            {labsOn.map((l) => (
-              <label key={roomKey(l)} className="lab-row on">
-                <span className="lab-name">{l.building} · {l.room}</span>
-                <input className="cap sm" type="number" min="0" value={l.capacity} onChange={(e) => setLabCap(roomKey(l), e.target.value)} aria-label={`Seats in ${l.building} ${l.room}`} />
-                {Number(l.base ?? l.capacity) !== Number(l.capacity) && <span className="muted small">normally {l.base}</span>}
-              </label>
-            ))}
-          </div>
-        </details>
-      )}
+      </details>
     </div>
   );
 }
@@ -1631,7 +1850,7 @@ function BigLine({ left, placed, empty, what, more }) {
 }
 
 // One card for the whole test (all its papers share one seating); a change applies to every paper of the test
-function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], back, next, label }) {
+function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], adjustLabs, setLabCap, back, next, label }) {
   const setSlot = (pp, sid, patch) => setOne(pp, planOf({ id: sid }).ids || [sid], patch);
   const slots = p.slots.filter((s) => s.batches.length && planOf(s).first === s.id && planOf(s).c.online > 0);
   const groups = {};
@@ -1660,6 +1879,7 @@ function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf,
             <BigLine left={prev.left} placed={need} empty={empty} what="online" more="Select more labs, or continue and they sit offline." />
             {gi && <GirlsLine g={gi} kind="online" />}
             <p className="muted small"><button className="link" onClick={() => setSlot(p, s.id, { labs: labsOn.map(roomKey) })}>Select all labs</button> · <button className="link" onClick={() => setSlot(p, s.id, { labs: [] })}>Clear</button></p>
+            {adjustLabs && <LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} />}
             {blds.map((b) => {
               const on = groups[b].filter((l) => sel.has(roomKey(l)));
               const seats = on.reduce((a, l) => a + Number(l.capacity), 0);
@@ -1699,7 +1919,7 @@ function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf,
   );
 }
 
-function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne, planOf, roomsOn, labsOn = [], girlsOf, topBlds: topBldsFor = () => [], onRoomFile, adjustCap, setRoomCap, back, next, label }) {
+function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne, planOf, roomsOn, labsOn = [], girlsOf, topBlds: topBldsFor = () => [], onRoomFile, adjustCap, setRoomCap, adjustLabs, setLabCap, back, next, label }) {
   const setSlot = (pp, sid, patch) => setOne(pp, planOf({ id: sid }).ids || [sid], patch);
   const editRoom = (kind, i, patch) => setSettings((s) => ({ ...s, [kind]: s[kind].map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
   const move = (i, d) => setSettings((s) => {
@@ -1780,6 +2000,7 @@ function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne
                     );
                   })}
                 </div>
+                {adjustLabs && <LabCapTool labs={spare} adjust={adjustLabs} setOne={setLabCap} title="Change capacity of these labs for this test" />}
               </details>
             )}
             {sel.size > 0 && (
@@ -1870,35 +2091,48 @@ function CapacityTool({ buildings, roomsIn, inUse, adjustCap }) {
   );
 }
 
-// Seating rules (step 1, folded): seat order for the whole test, brothers and sisters apart
+// Seating rules (step 1): seat order, the RPT girls rule and brothers / sisters apart. Nothing is pre-selected:
+// the operator answers each one before the seating can start.
 function SeatRules({ settings, setSettings, students }) {
   const COL = { name: ['Student_Name', 'student name'], father: ['Father_Name', "father's name"], dob: ['DOB', 'date of birth'], contact: ['Contact_Number', 'contact number'] };
-  const order = settings.seatOrder || 'mixed';
+  const order = settings.seatOrder || '';
+  const g = settings.girlsLate || { on: null, after: '17:30' };
+  const YesNo = ({ value, set, label }) => (
+    <div className="seg sm" role="group" aria-label={label}>
+      <button type="button" className={value === true ? 'on' : ''} aria-pressed={value === true} onClick={() => set(true)}>Yes</button>
+      <button type="button" className={value === false ? 'on' : ''} aria-pressed={value === false} onClick={() => set(false)}>No</button>
+    </div>
+  );
   return (
-    <>
-      <label className="field"><span>Seat order</span>
+    <div className="rules">
+      <div className={`rule ${order ? '' : 'todo'}`}>
+        <span className="rule-l">1. Seat order</span>
         <select value={order} onChange={(e) => setSettings((x) => ({ ...x, seatOrder: e.target.value }))} aria-label="Seat order">
+          <option value="" disabled>Choose a seat order…</option>
           {Object.entries(SEAT_ORDERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
-      </label>
-      {!['mixed', 'roll'].includes(order) && (
-        <label className="field"><span>Then by <em className="muted">(students equal on the first order)</em></span>
+        {order && !['mixed', 'roll'].includes(order) && (
           <select value={settings.seatOrder2 || ''} onChange={(e) => setSettings((x) => ({ ...x, seatOrder2: e.target.value }))} aria-label="Second seat order">
-            <option value="">Roll number</option>
-            {Object.entries(SEAT_ORDERS).filter(([k]) => !['mixed', 'roll', order].includes(k)).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            <option value="">then by roll number</option>
+            {Object.entries(SEAT_ORDERS).filter(([k]) => !['mixed', 'roll', order].includes(k)).map(([k, l]) => <option key={k} value={k}>then by {l.toLowerCase()}</option>)}
           </select>
-        </label>
-      )}
-      {COL[settings.seatOrder] && students.length > 0 && (() => {
-        const [k, w] = COL[settings.seatOrder];
+        )}
+      </div>
+      {COL[order] && students.length > 0 && (() => {
+        const [k, w] = COL[order];
         const n = students.filter((x) => String(x[k] || '').trim()).length;
-        return n < students.length ? <p className="small bad">{n === 0 ? `The admission list has no ${w} column (or it is empty), so seats would follow roll numbers. Add a ${k} column.` : `${students.length - n} students have no ${w}; they are seated last.`}</p> : <p className="muted small">{w[0].toUpperCase() + w.slice(1)} found for all {students.length} students.</p>;
+        return n < students.length ? <p className="small bad">{n === 0 ? `The admission list has no ${w} column (or it is empty), so seats would follow roll numbers. Add a ${k} column.` : `${students.length - n} students have no ${w}; they are seated last.`}</p> : null;
       })()}
-      <label className="small"><input type="checkbox" checked={settings.girlsLate?.on !== false} onChange={(e) => setSettings((x) => ({ ...x, girlsLate: { after: '17:30', ...(x.girlsLate || {}), on: e.target.checked } }))} /> RPT: no girls in a paper that starts at or after
-        {' '}<input type="time" value={settings.girlsLate?.after || '17:30'} onChange={(e) => setSettings((x) => ({ ...x, girlsLate: { on: true, ...(x.girlsLate || {}), after: e.target.value || '17:30' } }))} aria-label="Girls rule time" />
-        {' '}(their girls swap places with boys of one batch from an earlier time)</label>
-      <label className="small"><input type="checkbox" checked={!!settings.apart} onChange={(e) => setSettings((x) => ({ ...x, apart: e.target.checked }))} /> Keep brothers and sisters apart (same father's name or same contact number never side by side)</label>
-    </>
+      <div className={`rule ${g.on == null ? 'todo' : ''}`}>
+        <span className="rule-l">2. RPT girls rule: no girls in a paper that starts at or after{' '}
+          <input type="time" value={g.after || '17:30'} onChange={(e) => setSettings((x) => ({ ...x, girlsLate: { ...g, after: e.target.value || '17:30' } }))} aria-label="Girls rule time" /></span>
+        <YesNo value={g.on} label="Girls rule" set={(v) => setSettings((x) => ({ ...x, girlsLate: { ...g, on: v } }))} />
+      </div>
+      <div className={`rule ${settings.apart == null ? 'todo' : ''}`}>
+        <span className="rule-l">3. Keep brothers and sisters apart <em className="muted">(same father's name or contact number never side by side)</em></span>
+        <YesNo value={settings.apart} label="Brothers and sisters apart" set={(v) => setSettings((x) => ({ ...x, apart: v }))} />
+      </div>
+    </div>
   );
 }
 
@@ -1920,39 +2154,58 @@ function RollUpload({ onFile }) {
   );
 }
 
-// Rooms kept for monitoring or due fee students: pick a building, then its rooms
-function PinPicker({ choices, value, onChange, label }) {
-  const blds = [...new Set(choices.map((r) => r.building))];
+// Rooms (offline) and labs (online) kept for monitoring or due fee students. Nothing is picked for the operator.
+// Offline shows the buildings and their classrooms, Online shows the labs. Capacity can be changed per room or lab.
+// Those rooms and labs are theirs only at that time (no other student sits there).
+function PinPicker({ rooms, labs, order = [], value, other = [], otherLabel = '', onChange, label, need = 0, setCap }) {
+  const [kind, setKind] = useState('');
   const [b, setB] = useState('');
-  const picked = value.filter((k) => choices.some((r) => roomKey(r) === k));
-  const seats = choices.filter((r) => picked.includes(roomKey(r))).reduce((a, r) => a + Number(r.capacity || 0), 0);
+  const all = [...rooms, ...labs];
+  const picked = value.filter((k) => all.some((r) => roomKey(r) === k));
+  const seats = all.filter((r) => picked.includes(roomKey(r))).reduce((a, r) => a + Number(r.capacity || 0), 0);
+  const rank = (x) => { const i = order.indexOf(x); return i < 0 ? 1e9 : i; };
+  const list = kind === 'Online' ? labs : rooms;
+  const blds = [...new Set(list.map((r) => r.building))].sort((x, y) => rank(x) - rank(y));
   const cur = b && blds.includes(b) ? b : blds[0];
+  const nIn = (x) => list.filter((r) => r.building === x && picked.includes(roomKey(r))).length;
+  const nKind = (src) => src.filter((r) => picked.includes(roomKey(r))).length;
+  const short = need - seats;
   return (
     <div className="pinpick">
-      <p className="muted small">1. Building</p>
-      <div className="chips">
-        {blds.map((x) => {
-          const n = choices.filter((r) => r.building === x && picked.includes(roomKey(r))).length;
-          return <button key={x} type="button" className={`chip-btn ${cur === x ? 'on' : ''}`} onClick={() => setB(x)}>{x}{n ? ` · ${n} picked` : ''}</button>;
-        })}
+      <p className="muted small">Where do they sit? Pick classrooms, labs or both.</p>
+      <div className="seg sm" role="group" aria-label={`${label} students: offline rooms or online labs`}>
+        <button type="button" className={kind === 'Offline' ? 'on' : ''} onClick={() => { setKind('Offline'); setB(''); }}>Offline · buildings{nKind(rooms) ? ` (${nKind(rooms)})` : ''}</button>
+        <button type="button" className={kind === 'Online' ? 'on' : ''} onClick={() => { setKind('Online'); setB(''); }}>Online · labs{nKind(labs) ? ` (${nKind(labs)})` : ''}</button>
       </div>
-      {cur && (
+      {kind && (
         <>
-          <p className="muted small">2. Rooms in {cur} for {label.toLowerCase()} students</p>
-          <div className="room-chips">
-            {choices.filter((r) => r.building === cur).map((r) => {
-              const k = roomKey(r), on = picked.includes(k);
-              return (
-                <label key={k} className={`room-chip ${on ? 'on filled' : ''}`}>
-                  <input type="checkbox" checked={on} onChange={() => onChange(on ? picked.filter((x) => x !== k) : [...picked, k])} />
-                  <b>{r.kind === 'Lab' ? `Lab ${r.room}` : r.room}</b><span>{r.capacity}</span>
-                </label>
-              );
-            })}
+          <p className="muted small">{kind === 'Offline' ? '1. Building (offline, classrooms)' : '1. Building of the lab (online)'}</p>
+          <div className="chips">
+            {blds.map((x) => { const n = nIn(x); return <button key={x} type="button" className={`chip-btn ${cur === x ? 'on' : ''}`} onClick={() => setB(x)}>{x}{n ? ` · ${n} picked` : ''}</button>; })}
           </div>
+          {cur && (
+            <>
+              <p className="muted small">2. {kind === 'Offline' ? 'Rooms' : 'Labs'} in {cur} for {label.toLowerCase()} students · type a number to change the seats</p>
+              <div className="room-chips">
+                {list.filter((r) => r.building === cur).map((r) => {
+                  const k = roomKey(r), on = picked.includes(k), theirs = other.includes(k);
+                  return (
+                    <div key={k} className={`room-chip ${on ? 'on filled' : ''}`} title={theirs ? `Kept for ${otherLabel} students` : ''}>
+                      <label><input type="checkbox" checked={on} disabled={theirs && !on} onChange={() => onChange(on ? picked.filter((x) => x !== k) : [...picked, k])} /> <b>{r.room}</b></label>
+                      <input className="cap sm" type="number" min="0" value={r.capacity} onChange={(e) => setCap(k, e.target.value)} aria-label={`Seats in ${r.building} ${r.room}`} />
+                      <span>{theirs ? otherLabel : r.base != null && Number(r.base) !== Number(r.capacity) ? `normally ${r.base}` : 'seats'}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </>
       )}
-      {picked.length > 0 && <p className="small">Kept: {picked.map((k) => k.replace('|', ' · ')).join(', ')} · {seats} seats</p>}
+      {picked.length > 0 && <p className="small">Kept: {picked.map((k) => `${labs.some((l) => roomKey(l) === k) ? 'Lab ' : ''}${k.replace('|', ' · ')}`).join(', ')} · {seats} seats. No other student sits there at that time.</p>}
+      {need > 0 && (short > 0
+        ? <p className="small bad">{pl(need, 'student')} need a seat, {pl(seats, 'seat')} picked: pick {short} more seats (another room or lab, or raise a capacity).</p>
+        : <p className="small good">{pl(need, 'student')} · {pl(seats, 'seat')} kept · enough seats.</p>)}
     </div>
   );
 }
