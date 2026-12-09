@@ -579,8 +579,21 @@ export default function App() {
       const blocked = own && topS ? blockedAt({ ...p, slots: fresh }, g) : null;
       // special batches: a lab kept "only" for one batch takes no one else, so its seats count only up to that batch
       const rowsT = g.filter((s) => s.top && s.rows).flatMap((s) => s.rows);
-      const seatsOf = (ks) => labsOf(p).filter((l) => ks.includes(roomKey(l))).reduce((a, l) => a + Number(l.capacity || 0), 0);
-      const eff = rowsT.length ? rowsT.reduce((a, x) => a + (x.share ? seatsOf(x.labs) : Math.min(x.count, seatsOf(x.labs))), 0) : null;
+      // seats the special batches really get in their labs: batch by batch (a lab two batches share is counted once),
+      // then their overflow into the empty seats of shared labs; the rest need classrooms
+      let eff = null;
+      if (rowsT.length) {
+        const left = Object.fromEntries(labsOf(p).map((l) => [roomKey(l), Number(l.capacity) || 0]));
+        let over = 0; eff = 0;
+        for (const x of rowsT) {
+          let need = x.count;
+          for (const k of x.labs) { const u = Math.min(left[k] || 0, need); left[k] = (left[k] || 0) - u; need -= u; eff += u; }
+          if (!x.share) for (const k of x.labs) left[k] = 0;
+          over += need;
+        }
+        const spare = [...new Set(rowsT.filter((x) => x.share).flatMap((x) => x.labs))].reduce((a, k) => a + Math.max(0, left[k] || 0), 0);
+        eff += Math.min(over, spare);
+      }
       const pick = (online && !labs.length) || !buildings.length ? autoPick(p, g, blocked, labs.length ? labs : null, eff) : null;
       const sel = { labs: online && !labs.length ? pick.labs : labs, buildings: buildings.length ? buildings : pick.buildings };
       for (const s of g) patch[s.id] = sel;
@@ -1466,7 +1479,7 @@ function TopSep({ p, r, setPaper, sel, info, labs, blds, rooms = [], sep, cutoff
           // free seats left by the batches above that sit at a clashing time
           const freeL = { ...capL }, freeB = { ...capB }, closed = new Set();
           top.slice(0, i).forEach((ob) => {
-            const o = rows[ob] || {};
+            const o = { ...(rows[ob] || {}), two: t.two, start: t.start, end: t.end, s2: t.s2 };
             if (!o.mode || !clashes(o, x)) return;
             let need = info[ob]?.count || 0;
             for (const k of o.mode === 'Offline' ? [] : o.labs || []) { const u = Math.min(freeL[k] || 0, need); freeL[k] -= u; need -= u; if (!o.share && !sameSeating(o, x)) closed.add(k); }
