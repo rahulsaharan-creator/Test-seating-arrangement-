@@ -47,6 +47,15 @@ async function fileSave(key, v) {
 async function fileLoad(key) {
   try { const db = await idb(); return await new Promise((res) => { const g = db.transaction('files').objectStore('files').get(key); g.onsuccess = () => res(g.result || null); g.onerror = () => res(null); }); } catch { return null; }
 }
+// A batch code used in two courses (RR7 in IMPULSE and in IMPULSE OLD) is two batches: it is shown and seated as
+// "RR7 (IMPULSE)" and "RR7 (IMPULSE OLD)", so each course keeps all its students
+function splitShared(r) {
+  const cs = {};
+  for (const s of r.students) (cs[s.Batch] ||= new Set()).add(String(s.Course || '').trim());
+  const shared = new Set(Object.keys(cs).filter((b) => cs[b].size > 1));
+  if (!shared.size) return r;
+  return { ...r, shared: [...shared].sort(naturalCompare), students: r.students.map((s) => (shared.has(s.Batch) ? { ...s, Batch: `${s.Batch} (${String(s.Course || '').trim() || 'Other'})` } : s)) };
+}
 const uid = () => Math.random().toString(36).slice(2, 8);
 // A test: its courses and one or more papers (stored as slots).
 // A paper (slot): name, 1 or 2 shifts and their times, mode (Online / Offline / Both), phases, batches
@@ -452,7 +461,7 @@ export default function App() {
     try {
       const ExcelJS = await loadExcel();
       const buf = await file.arrayBuffer();
-      const r = await readAdmissions(ExcelJS, buf.slice(0));
+      const r = splitShared(await readAdmissions(ExcelJS, buf.slice(0)));
       if (!r.students.length) throw new Error(`no Active students found${r.sheet ? ` on sheet “${r.sheet}”` : ''}${r.inactive ? ` (${r.inactive} rows are not marked Active in the Status column)` : ''}. Check that the Status column says Active, or use the Template link for the expected layout`);
       const savedAt = Date.now();
       setAdm({ ...r, fileName: file.name, buf, savedAt });
@@ -474,7 +483,7 @@ export default function App() {
       if (!f || off) return;
       try {
         const ExcelJS = await loadExcel();
-        const r = await readAdmissions(ExcelJS, f.buf.slice(0));
+        const r = splitShared(await readAdmissions(ExcelJS, f.buf.slice(0)));
         if (!off && r.students.length) setAdm((a) => a || { ...r, fileName: f.name, buf: f.buf, savedAt: f.savedAt });
       } catch { /* the saved file can no longer be read: ask for it again */ }
     });
@@ -529,7 +538,7 @@ export default function App() {
   // "Create seating for this test": labs and buildings are picked automatically (in fill order, just enough seats for
   // every online and offline student of all its papers, after seats used by an overlapping test), then the seating is
   // prepared at once. The operator can change labs or buildings afterwards on the Online / Offline seating steps.
-  function autoPick(p, used, blocked = null, chosen = null) {
+  function autoPick(p, used, blocked = null, chosen = null, eff = null) {
     const gc = [addUp(used.map((s) => countSlot(p, s)).concat([{ online: 0, offline: 0 }]))];
     const c = { online: Math.max(0, ...gc.map((x) => x.online)) };
     const taken = { labs: {}, rooms: {} };
@@ -541,7 +550,7 @@ export default function App() {
     const labsOnP = labsOf(p), roomsOnP = roomsOf(p);
     let labSeats = 0;
     // labs already chosen (special batches' own labs): only those seats count, the rest of the students go offline
-    if (chosen) labSeats = labsOnP.filter((l) => chosen.includes(roomKey(l))).reduce((a, l) => a + free(l, 'labs'), 0);
+    if (chosen) labSeats = eff != null ? eff : labsOnP.filter((l) => chosen.includes(roomKey(l))).reduce((a, l) => a + free(l, 'labs'), 0);
     for (const l of chosen ? [] : labsOnP.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r.building) - rank(b.r.building) || a.i - b.i).map((x) => x.r)) {
       if (labSeats >= c.online) break;
       if (free(l, 'labs') > 0 && !pinKeys.has(roomKey(l)) && !(blocked && blocked.has(roomKey(l)))) { labs.push(roomKey(l)); labSeats += free(l, 'labs'); }
@@ -568,7 +577,11 @@ export default function App() {
       const labs = own ? [] : [...new Set(g.flatMap((s) => s.labs || []))], buildings = own ? [] : [...new Set(g.flatMap((s) => s.buildings || []))];
       const online = g.reduce((a, s) => a + countSlot(p, s).online, 0);
       const blocked = own && topS ? blockedAt({ ...p, slots: fresh }, g) : null;
-      const pick = (online && !labs.length) || !buildings.length ? autoPick(p, g, blocked, labs.length ? labs : null) : null;
+      // special batches: a lab kept "only" for one batch takes no one else, so its seats count only up to that batch
+      const rowsT = g.filter((s) => s.top && s.rows).flatMap((s) => s.rows);
+      const seatsOf = (ks) => labsOf(p).filter((l) => ks.includes(roomKey(l))).reduce((a, l) => a + Number(l.capacity || 0), 0);
+      const eff = rowsT.length ? rowsT.reduce((a, x) => a + (x.share ? seatsOf(x.labs) : Math.min(x.count, seatsOf(x.labs))), 0) : null;
+      const pick = (online && !labs.length) || !buildings.length ? autoPick(p, g, blocked, labs.length ? labs : null, eff) : null;
       const sel = { labs: online && !labs.length ? pick.labs : labs, buildings: buildings.length ? buildings : pick.buildings };
       for (const s of g) patch[s.id] = sel;
     }
@@ -605,9 +618,9 @@ export default function App() {
     const studentModeAll = used.some((s) => s.mode === 'Both') ? studentMode : {};
     const pins = Object.fromEntries(Object.entries(settings.pins || {}).filter(([f]) => f !== 'Special batch' && f !== 'Top batch' && (!(f in lists) || lists[f].length)));
     // each special batch group sits first in its own labs and buildings (monitoring and due fee students keep their rooms)
-    const topRows = used.filter((s) => s.top && s.rows).flatMap((s) => s.rows.map((x) => ({ batches: [x.batch], labs: x.labs, blds: x.blds })));
+    const topRows = used.filter((s) => s.top && s.rows).flatMap((s) => s.rows.map((x) => ({ batches: [x.batch], labs: x.labs, blds: x.blds, only: !x.share })));
     const groupPins = (topRows.length ? topRows : isRpt ? specGroups(p) : used.flatMap((s) => specGroups(p, s))).map((g, gi) => ({ name: `Special group ${gi + 1}`, keys: [...(g.labs || []), ...settings.rooms.filter((r) => (g.blds || []).includes(r.building)).map(roomKey)],
-      rolls: g.batches.flatMap((b) => (studentsByBatch[b] || []).map((x) => x.Roll_Number)).filter((r) => !flags[r]) }));
+      rolls: g.batches.flatMap((b) => (studentsByBatch[b] || []).map((x) => x.Roll_Number)).filter((r) => !flags[r]), only: !!g.only }));
     const cfg = {
       rooms: [...withCap(settings.rooms, { ...pinCap, ...(p.cap || {}) }).map((r) => ({ ...r, enabled: !!r.enabled && roomKeys.has(roomKey(r)) })),
         ...withCap(settings.labs, { ...pinCap, ...(p.labCap || {}) }).filter((l) => offKeys.has(roomKey(l))).map((l) => ({ ...l, enabled: !!l.enabled }))],
@@ -809,6 +822,7 @@ export default function App() {
             <FileCard title="Admission list" hint="Columns: Roll_Number, Student_Name, Gender, Course, Batch, Medium, Status"
               loaded={adm && <><b>{adm.fileName}</b><span>{pl(adm.students.length, 'active student')} · {pl(batches.length, 'batch')}{adm.inactive ? ` · ${adm.inactive} inactive left out` : ''}{adm.duplicates ? ` · ${adm.duplicates} duplicate rolls skipped` : ''}{adm.savedAt ? ` · kept in this browser since ${new Date(adm.savedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}</span></>}
               onFile={onAdmission} onRemove={removeAdmission} template={() => downloadTemplate('admission')} download={adm && adm.buf ? downloadAdmission : null} big />
+            {adm && adm.shared && adm.shared.length > 0 && <div className="alert info"><span>{pl(adm.shared.length, 'batch code')} {adm.shared.length > 1 ? 'are' : 'is'} used in more than one course ({adm.shared.slice(0, 8).join(', ')}{adm.shared.length > 8 ? ', …' : ''}). They are kept apart and shown with the course, e.g. “{adm.shared[0]} ({[...new Set(adm.students.filter((x) => x.Batch.startsWith(`${adm.shared[0]} (`)).map((x) => String(x.Course).trim()))].pop()})”.</span></div>}
             {adm && !adm.students.some((x) => String(x.Gender || '').trim()) && <div className="alert warn"><span>The admission list has no Gender values, so every student counts as a boy: “Girls allowed” rules for buildings and labs cannot work. Add a Gender column (M / F) to use them.</span></div>}
             <FileCard title="Room and lab list" hint="Sheets Room_Capacity and LAB_Capacity · saved in this browser, upload again only when rooms change"
               loaded={<><b>{settings.roomFile || 'Built-in list'}</b><span>{pl(settings.rooms.length, 'room')} · {pl(settings.labs.length, 'lab')} · {labSeats} lab seats</span></>}

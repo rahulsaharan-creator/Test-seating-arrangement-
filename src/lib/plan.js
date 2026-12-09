@@ -4,7 +4,8 @@ import { naturalCompare } from './engine.js';
 const S = (v) => String(v ?? '').trim();
 export const normBatch = (v) => S(v).toUpperCase().replace(/\s+/g, '');
 // Default phase of a batch: the batch code without its trailing digits (XA1, XA2 -> XA)
-export const defaultPhase = (batch) => normBatch(batch).replace(/\d+$/, '') || normBatch(batch);
+// a batch shown with its course ("RR7 (IMPULSE OLD)", same code in two courses) takes the phase of its code
+export const defaultPhase = (batch) => { const b = normBatch(batch).replace(/\(.*\)$/, ''); return b.replace(/\d+$/, '') || b; };
 export const phaseKey = (course, phase) => `${course}|${phase}`;
 
 /**

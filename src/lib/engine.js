@@ -180,6 +180,8 @@ export function allocate(students, config) {
     const P = config.pins || {};
     const kept = new Set([...(P.Monitoring || []), ...(P['Due fee'] || [])]);
     const pinned = new Set([...Object.entries(P).filter(([f]) => f !== 'Monitoring' && f !== 'Due fee').flatMap(([, v]) => v), ...(config.groupPins || []).flatMap((g) => g.keys || [])]);
+    //    A lab or building kept "only" for one special batch takes nobody else (its group's overflow goes elsewhere).
+    for (const g of config.groupPins || []) if (g.only) for (const k of g.keys || []) kept.add(k);
     const ordered = roomList.filter((r) => !kept.has(roomKey(r))).map((r, i) => ({ r, i }))
       .sort((a, b) => rank(a.r.building) - rank(b.r.building) || pinned.has(roomKey(a.r)) - pinned.has(roomKey(b.r)) || a.i - b.i)
       .map(({ r }) => r);
