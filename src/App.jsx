@@ -93,6 +93,11 @@ function initialTest() {
   try { localStorage.removeItem(LAST); } catch { /* ignore */ }
   return { title: '', date: '', papers: [newPaper()] };
 }
+// Work in progress stays in this browser (like the Counselling Planner): a refresh opens the same step with the same
+// test, papers, lists and paper codes; the seating is made again with the same shuffle, so every seat is the same
+const PROGRESS = 'seating-progress-v1';
+const saved = (() => { try { return JSON.parse(localStorage.getItem(PROGRESS)) || null; } catch { return null; } })();
+const was = (k, d) => (saved && saved[k] !== undefined ? saved[k] : d);
 
 const pl = (n, w) => `${n.toLocaleString('en-IN')} ${w}${n === 1 ? '' : /(ch|sh|s|x)$/.test(w) ? 'es' : 's'}`;
 const mins = (t) => { const [h, m] = String(t || '0:0').split(':').map(Number); return h * 60 + m; };
@@ -187,25 +192,27 @@ const STEPS = [
 ];
 
 export default function App() {
-  const [step, setStep] = useState('students');
+  const [step, setStep] = useState(() => was('step', 'students'));
   // SMD sheet: paper codes and the batches in each, asked on the result page before download
-  const [smdCodes, setSmdCodes] = useState([]);
-  const [settings, setSettings] = useState(loadSettings);
+  const [smdCodes, setSmdCodes] = useState(() => was('smdCodes', []));
+  // the seating rules and kept rooms are asked fresh for each test, but a refresh keeps the ones of the test in progress
+  const [settings, setSettings] = useState(() => ({ ...loadSettings(), ...was('rules', {}) }));
   const [adm, setAdm] = useState(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [test, setTest] = useState(initialTest);
-  const [cur, setCur] = useState('');
-  const [studentMode, setStudentMode] = useState({});
-  const [lists, setLists] = useState({ Monitoring: [], 'Due fee': [] });
-  const [seed, setSeed] = useState(() => Math.floor(Math.random() * 1e9));
+  const [test, setTest] = useState(() => was('test', null) || initialTest());
+  const [cur, setCur] = useState(() => was('cur', ''));
+  const [studentMode, setStudentMode] = useState(() => was('studentMode', {}));
+  const [lists, setLists] = useState(() => was('lists', { Monitoring: [], 'Due fee': [] }));
+  const [seed, setSeed] = useState(() => was('seed', Math.floor(Math.random() * 1e9)));
   const [results, setResults] = useState(null); // [{ paper (one time slot), index, result, batches, students, overlapsWith }]
-  const [view, setView] = useState(0);
-  const [started, setStarted] = useState(false);
+  const [view, setView] = useState(() => was('view', 0));
+  const [started, setStarted] = useState(() => was('started', false));
   const [sumOpen, setSumOpen] = useState(false);
   // Capacity changed on step 1 for rooms and labs kept for monitoring / due fee students (this session only)
-  const [pinCap, setPinCap] = useState({});
+  const [pinCap, setPinCap] = useState(() => was('pinCap', {}));
+  const remake = useRef(!!(saved && saved.made));
   const [showErr, setShowErr] = useState(false);
   const lastAt = useRef(0);
   useMotion();
@@ -213,6 +220,10 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(STORE, JSON.stringify(settings)); } catch { /* ignore */ }
   }, [settings]);
+  useEffect(() => {
+    if (remake.current) return; // wait until the saved seating is made again
+    try { localStorage.setItem(PROGRESS, JSON.stringify({ step, smdCodes, test, cur, studentMode, lists, seed, view, started, pinCap, made: !!results, rules: { seatOrder: settings.seatOrder, seatOrder2: settings.seatOrder2, apart: settings.apart, pins: settings.pins, girlsLate: settings.girlsLate } })); } catch { /* ignore */ }
+  }, [step, smdCodes, test, cur, studentMode, lists, seed, view, started, pinCap, results, settings]);
   useEffect(() => {
     window.scrollTo(0, 0); setSumOpen(false);
     // phones: keep the current step visible in the step bar
@@ -488,6 +499,7 @@ export default function App() {
   useEffect(() => {
     let off = false;
     fileLoad('admission').then(async (f) => {
+      if (!f) remake.current = false;
       if (!f || off) return;
       try {
         const ExcelJS = await loadExcel();
@@ -784,6 +796,13 @@ export default function App() {
   const offlineNeeded = curP ? curP.slots.some((s) => s.batches.length && planOf(s).offNeed > 0) : false;
 
   const landing = !started && !adm;
+  // after a refresh: once the admission list is back, make the seating again (same shuffle) and stay on the same step
+  useEffect(() => {
+    if (!remake.current || !adm) return;
+    remake.current = false;
+    const v = view;
+    try { run(seed, test.papers, step === 'result' ? 'result' : step); setView(v); } catch { setStep('test'); }
+  }, [adm]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = STEPS.filter((s) => s.id !== 'labs' || labsNeeded || step === 'labs');
   const at = Math.max(0, shown.findIndex((s) => s.id === step));
   const showSide = !landing && !!adm && step !== 'students' && step !== 'result' && step !== 'smd';
