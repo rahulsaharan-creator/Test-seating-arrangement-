@@ -17,9 +17,11 @@ export const phaseOf = (batch) => {
   return c ? `${c}-Phase` : 'Unknown';
 };
 
-// Natural sort for room numbers like 1, 2, 101(A), PC-LAB
+// Natural sort for room numbers like 1, 2, 101(A), PC-LAB (one collator for every compare: building one per compare
+// made a seating of 4,000 students take seconds)
+const COLL = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 export const naturalCompare = (a, b) =>
-  String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+  COLL.compare(String(a), String(b));
 
 // Small seeded RNG (mulberry32) so a shuffle can be reproduced from its seed number.
 export function makeRng(seed) {
@@ -235,7 +237,7 @@ export function orderSeats(list, how, then = '') {
   // second layer "Mixed batches": the first rule's order is kept inside each batch, then the batches take turns,
   // so no two students of one batch sit side by side where it can be avoided
   if (then === 'mixed' && how !== 'mixed') return mixBatches(orderSeats(list, how, ''));
-  const txt = (k) => (a, b) => String(a[k] || '~').localeCompare(String(b[k] || '~'), undefined, { sensitivity: 'base', numeric: true });
+  const txt = (k) => (a, b) => COLL.compare(String(a[k] || '~'), String(b[k] || '~'));
   const cmp = { name: txt('Student_Name'), father: txt('Father_Name'), contact: txt('Contact_Number'), dob: (a, b) => (dobKey(a.DOB) - dobKey(b.DOB)) || 0 };
   // Mixed batches with a second rule: inside each batch the students follow that rule, then the batches are mixed
   if (how === 'mixed' || !SEAT_ORDERS[how]) return mixBatches(then && cmp[then] ? list.slice().sort((a, b) => cmp[then](a, b) || naturalCompare(a.Roll_Number, b.Roll_Number)) : list);

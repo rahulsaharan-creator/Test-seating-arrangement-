@@ -223,6 +223,7 @@ export default function App() {
   const [pinCap, setPinCap] = useState(() => was('pinCap', {}));
   const remake = useRef(!!(saved && saved.made));
   const madeKey = useRef('');
+  const trialCache = useRef(new Map());
   const [showErr, setShowErr] = useState(false);
   const lastAt = useRef(0);
   useMotion();
@@ -398,6 +399,13 @@ export default function App() {
     const shifts = used.flatMap(shiftsOfSlot);
     const labs = new Map(), rooms = new Map();
     for (const x of used) { for (const l of general(slotLabs(x, p))) labs.set(roomKey(l), l); for (const r of general(slotRooms(x, p))) rooms.set(roomKey(r), r); for (const l of general(slotOffLabs(x, p))) rooms.set(roomKey(l), l); }
+    // PRT special batch kept "only" in its labs: the seats it leaves empty there are seats nobody else gets, so the
+    // labs count only the seats it fills (the offline count then matches the seating)
+    if (!isRpt) for (const x of used) for (const g of specGroups(p, x)) {
+      if (!g.only) continue;
+      let left = g.batches.reduce((a, b) => a + (studentsByBatch[b] || []).filter((st) => !flags[st.Roll_Number] && modeIn(p, x, b) === 'Online').length, 0);
+      for (const k of g.labs || []) { const l = labs.get(k); if (!l) continue; const use = Math.min(Number(l.capacity) || 0, left); left -= use; labs.set(k, { ...l, capacity: use }); }
+    }
     return {
       p, s: used[0], used, w, shifts, name: `${(p.name || '').trim() || `Test ${i + 1}`}${all.length > 1 ? ` · ${used.map((x) => slotName(p, x)).join(' + ')}` : ''}`,
       c: addUp(used.map((x) => countSlot(p, x)).concat([{ online: 0, offline: 0 }])),
@@ -682,7 +690,17 @@ export default function App() {
     return [st, cfg];
   }
   // Girls on the Online and Offline seating steps: a trial seating of the current choice, counted per room and lab
+  // The trial seating is a full seating of the paper: kept per set of choices, so a click that changes nothing (opening
+  // a list, scrolling, a second render) never seats everyone again
   function girlsOf(p, s) {
+    const ck = `${inputsKey}|${seed}|${p.id}|${s.id}`;
+    if (trialCache.current.has(ck)) return trialCache.current.get(ck);
+    if (trialCache.current.size > 30) trialCache.current.clear();
+    const out = girlsOfNow(p, s);
+    trialCache.current.set(ck, out);
+    return out;
+  }
+  function girlsOfNow(p, s) {
     const g = timeGroupsOf(p).find((gr) => gr.some((x) => x.id === s.id));
     if (!g || !g.some((x) => x.batches.length)) return null;
     const taken = {};
