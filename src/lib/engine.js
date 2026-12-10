@@ -231,6 +231,10 @@ export const SEAT_ORDERS = {
   mixed: 'Mixed batches', roll: 'Roll number', name: 'Student name (A to Z)', father: "Father's name (A to Z)", dob: 'Date of birth (oldest first)', contact: 'Contact number',
 };
 export function orderSeats(list, how, then = '') {
+  if (then === 'none') then = '';
+  // second layer "Mixed batches": the first rule's order is kept inside each batch, then the batches take turns,
+  // so no two students of one batch sit side by side where it can be avoided
+  if (then === 'mixed' && how !== 'mixed') return mixBatches(orderSeats(list, how, ''));
   const txt = (k) => (a, b) => String(a[k] || '~').localeCompare(String(b[k] || '~'), undefined, { sensitivity: 'base', numeric: true });
   const cmp = { name: txt('Student_Name'), father: txt('Father_Name'), contact: txt('Contact_Number'), dob: (a, b) => (dobKey(a.DOB) - dobKey(b.DOB)) || 0 };
   // Mixed batches with a second rule: inside each batch the students follow that rule, then the batches are mixed

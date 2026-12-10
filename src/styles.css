@@ -65,9 +65,7 @@ h2 { font-size: 21px; line-height: 1.25; font-weight: 600; letter-spacing: -.015
 .progress span { display: block; height: 100%; background: var(--accent); transition: width .3s var(--ease); }
 
 /* Landing */
-.landing { min-height: calc(100vh - 140px); display: grid; place-content: center; justify-items: center; text-align: center; padding: 64px 16px; animation: rise .3s var(--ease); }
 .hero { font-size: clamp(40px, 7vw, 64px); line-height: 1.04; letter-spacing: -.04em; font-weight: 700; margin: 16px 0; max-width: 14ch; }
-.landing .lead { font-size: 19px; max-width: 46ch; margin: 0 auto 40px; }
 .land-steps { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 24px; padding: 0; margin: 56px 0 0; color: var(--muted); font-size: 13px; }
 .land-steps li { display: flex; align-items: center; gap: 8px; }
 .land-steps i { font-style: normal; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--card3); font-size: 11px; font-weight: 600; color: var(--ink2); }
@@ -501,7 +499,6 @@ textarea { height: auto; padding: 10px 12px; width: 100%; resize: vertical; }
 .readyhead .kicker { color: var(--accent); }
 
 /* ===== Start screen: a classroom in 3D ===== */
-.landing { gap: 40px; min-height: calc(100vh - 90px); overflow: hidden; }
 .seats3d { --tx: 56deg; --tz: -32deg; width: min(560px, 90vw); height: 340px; perspective: 1100px; display: grid; place-items: center; animation: float 6s ease-in-out infinite; }
 @keyframes float { 50% { transform: translateY(-8px); } }
 .stage { position: relative; width: 360px; height: 280px; transform-style: preserve-3d; transform: rotateX(var(--tx)) rotateZ(var(--tz)); transition: transform 1.2s var(--spring); }
@@ -518,7 +515,6 @@ textarea { height: auto; padding: 10px 12px; width: 100%; resize: vertical; }
   26%, 72% { transform: translateZ(16px); background: var(--fill, var(--accent)); box-shadow: 0 0 0 1px transparent, 0 16px 14px -6px rgba(0,0,0,.35); }
   90%, 100% { transform: translateZ(2px); background: var(--card3); box-shadow: 0 0 0 1px var(--line), 0 6px 0 -1px var(--line); }
 }
-.landing .btn.lg { box-shadow: 0 18px 40px -16px rgba(0,0,0,.45); }
 @media (max-width: 760px) { .seats3d { height: 260px; } .stage { width: 300px; height: 240px; } .seat { left: calc(var(--c) * 31px + 6px); top: calc(var(--r) * 30px + 16px); width: 23px; height: 18px; } }
 
 /* ===== UI refinements ===== */
@@ -556,7 +552,6 @@ textarea { height: auto; padding: 10px 12px; width: 100%; resize: vertical; }
 input[type=checkbox] { accent-color: var(--accent); }
 .link { color: var(--accent); text-decoration-color: rgba(2,130,79,.35); }
 .progress span { background: linear-gradient(90deg, var(--accent2), var(--accent)); }
-.landing .btn.lg { box-shadow: 0 18px 40px -14px rgba(2,130,79,.6); }
 
 /* ===== Motion, closer to Apple: soft blur-fades, a spring curve, a classroom that assembles itself ===== */
 [data-rv="0"] { filter: blur(6px); }
@@ -570,7 +565,6 @@ input[type=checkbox] { accent-color: var(--accent); }
 .seat { animation: drop .9s var(--spring) calc(.5s + var(--i) * 40ms) backwards, fill 4.8s var(--spring) calc(1.9s + var(--i) * 90ms) infinite; }
 @keyframes drop { from { transform: translateZ(140px); opacity: 0; } }
 .desk { animation: drop 1s var(--spring) .4s backwards; }
-.landing .btn.lg { animation: riseIn 1s var(--spring) 1.3s backwards; }
 @keyframes riseIn { from { opacity: 0; transform: translateY(24px); filter: blur(6px); } }
 /* headline words arrive one after another */
 .words span { display: inline-block; white-space: pre; animation: word .8s var(--spring) calc(.25s + var(--k) * 70ms) backwards; }
@@ -620,7 +614,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 .rc-bar { height: 8px; }
 @media (max-width: 760px) { .rhero { padding: 20px; gap: 14px; align-items: flex-start; } .rsub { font-size: 15px; } .btn.xl { width: 100%; } .seatblock { padding: 16px; } }
 @media print { .ractions, .rwhere .seg, .menu { display: none !important; } .rhero, .seatblock { box-shadow: none; } .words span { animation: none; } }
-@media (prefers-reduced-motion: reduce) { .stage, .seat, .desk, .landing .btn.lg, .words span { animation: none !important; } [data-rv] { filter: none !important; } }
+@media (prefers-reduced-motion: reduce) { .stage, .seat, .desk, .words span { animation: none !important; } [data-rv] { filter: none !important; } }
 
 /* thumbs measure inside their own control: the control is always the positioned parent */
 .seg, .stepper { position: relative; }
@@ -945,3 +939,5 @@ input[type=text], input[type=number], input[type=date], input[type=time], select
 .sbar-t { font-size: 12px; }
 .sbar-s { font-size: 11.5px; }
 .rule-then { display: inline-flex; align-items: center; gap: 8px; }
+.rule-layers { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+.rule-layers .rule-then { flex-direction: column; align-items: flex-start; gap: 4px; }

@@ -189,4 +189,14 @@ console.log('\nExact seats: no room left half empty');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nAll checks passed');
+// Two-layer seat order: roll number, then mixed batches: inside a room no two of one batch side by side
+{
+  const people = [...mk(20, 'A', 0, 1), ...mk(20, 'B', 0, 21)];
+  const res = allocate(people, { rooms: [room('GP', 1, 40)], labs: [], buildingOrder: ['GP'], seatOrder: 'roll', seatOrder2: 'mixed', seed: 1 });
+  ok(sameBatchNeighbours(res.assigned) === 0, 'roll number then mixed batches: no same-batch neighbours');
+  const a = res.assigned.filter((s) => s.Batch === 'A').sort((x, y) => x['Seat No.'] - y['Seat No.']).map((s) => Number(s.Roll_Number));
+  ok(a.every((v, k) => !k || v > a[k - 1]), 'roll number order kept inside the batch');
+  ok(orderSeats(people, 'roll', 'none').length === 40, 'No second rule leaves the first rule alone');
+}
+
 process.exit(fails ? 1 : 0);

@@ -218,7 +218,6 @@ export default function App() {
   const [seed, setSeed] = useState(() => was('seed', Math.floor(Math.random() * 1e9)));
   const [results, setResults] = useState(null); // [{ paper (one time slot), index, result, batches, students, overlapsWith }]
   const [view, setView] = useState(() => was('view', 0));
-  const [started, setStarted] = useState(() => was('started', false));
   const [sumOpen, setSumOpen] = useState(false);
   // Capacity changed on step 1 for rooms and labs kept for monitoring / due fee students (this session only)
   const [pinCap, setPinCap] = useState(() => was('pinCap', {}));
@@ -235,8 +234,8 @@ export default function App() {
     test.papers.map(({ done, ...p }) => p)]);
   useEffect(() => {
     if (remake.current) return; // wait until the saved seating is made again
-    try { localStorage.setItem(PROGRESS, JSON.stringify({ step, smdCodes, test, cur, studentMode, lists, seed, view, started, pinCap, made: !!results, rules: { seatOrder: settings.seatOrder, seatOrder2: settings.seatOrder2, apart: settings.apart, pins: settings.pins, girlsLate: settings.girlsLate } })); } catch { /* ignore */ }
-  }, [step, smdCodes, test, cur, studentMode, lists, seed, view, started, pinCap, results, settings]);
+    try { localStorage.setItem(PROGRESS, JSON.stringify({ step, smdCodes, test, cur, studentMode, lists, seed, view, pinCap, made: !!results, rules: { seatOrder: settings.seatOrder, seatOrder2: settings.seatOrder2, apart: settings.apart, pins: settings.pins, girlsLate: settings.girlsLate } })); } catch { /* ignore */ }
+  }, [step, smdCodes, test, cur, studentMode, lists, seed, view, pinCap, results, settings]);
   useEffect(() => {
     window.scrollTo(0, 0); setSumOpen(false);
     // phones: keep the current step visible in the step bar
@@ -382,7 +381,7 @@ export default function App() {
   const setPinCapOf = (k, v) => setPinCap((m) => { const x = { ...m }; const base = [...roomsOn, ...labsOn].find((r) => roomKey(r) === k); if (base && Number(v) === Number(base.capacity)) delete x[k]; else x[k] = Math.max(0, Number(v) || 0); return x; });
   // What stops Continue on step 1: seating rules not answered, monitoring / due fee students without enough kept seats
   const step1Errors = [
-    ...(!settings.seatOrder ? ['Seating rules: choose the seat order.'] : []),
+    ...(!settings.seatOrder ? ['Seating rules: choose the seat order.'] : !settings.seatOrder2 ? ['Seating rules: choose the second seat rule (or No second rule).'] : []),
     ...(settings.girlsLate?.on == null ? ['Seating rules: answer the RPT girls rule (Yes or No).'] : []),
     ...(settings.apart == null ? ['Seating rules: answer “keep brothers and sisters apart” (Yes or No).'] : []),
     ...['Monitoring', 'Due fee'].flatMap((f) => {
@@ -814,8 +813,6 @@ export default function App() {
   const labsNeeded = curP ? curP.slots.some((s) => countSlot(curP, s).online > 0) : false;
   const offlineNeeded = curP ? curP.slots.some((s) => s.batches.length && planOf(s).offNeed > 0) : false;
 
-  // no start page while a saved test in progress is being opened again (the admission list is read in the background)
-  const landing = !started && !adm && !(saved && saved.step && saved.step !== 'students');
   // A seating belongs to the choices it was made from: any later change on an earlier step (admission list, rules,
   // lists, test, papers, online / offline, labs, rooms) clears it, so Paper codes and Seating lock until it is made again
   useEffect(() => {
@@ -830,21 +827,12 @@ export default function App() {
   }, [adm]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = STEPS.filter((s) => s.id !== 'labs' || labsNeeded || step === 'labs');
   const at = Math.max(0, shown.findIndex((s) => s.id === step));
-  const showSide = !landing && !!adm && step !== 'students' && step !== 'result' && step !== 'smd';
+  const showSide = !!adm && step !== 'students' && step !== 'result' && step !== 'smd';
   const dir = at < lastAt.current ? 'back' : 'fwd';
   useEffect(() => { lastAt.current = at; }, [at]);
   return (
-    <div className={`app ${landing ? '' : 'mts'}`}>
-      {landing && <header className="top">
-        <div className="top-in">
-          <div className="logo">
-            <img src="/brand/matrix-logo-green.png" alt="Matrix Academy" className="logo-img" />
-            <span className="sep" aria-hidden="true" />
-            <div className="brand"><b>Test Seating</b></div>
-          </div>
-        </div>
-      </header>}
-      {!landing && (
+    <div className="app mts">
+      {(
         <aside className="mside" aria-label="Steps">
           <div className="mlogo"><img src="/brand/matrix-logo-white.png" alt="Matrix Academy" /></div>
           <div className="mctx"><b>Test Seating</b><span>{test.date ? `${fmtDateDMY(test.date)} · ${pl(papers.reduce((a, p) => a + p.slots.length, 0), 'paper')}` : 'No test date yet'}</span></div>
@@ -864,7 +852,7 @@ export default function App() {
         </aside>
       )}
       <div className="mbody">
-      {!landing && (
+      {(
         <div className="mhead">
           <h1 className="mtitle">{(STEPS.find((s) => s.id === step) || STEPS[0]).label}</h1>
           <div className="card tilecard">
@@ -883,8 +871,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {landing && <Landing go={() => { setStarted(true); setStep('students'); }} />}
-      {!landing && <div className={`shell ${showSide ? 'with-side' : ''}`}>
+      {<div className={`shell ${showSide ? 'with-side' : ''}`}>
       <main className={`main dir-${dir}`}>
         {error && <div className="alert bad" role="alert"><span>{error}</span><button className="link" onClick={() => setError('')}>Dismiss</button></div>}
         {notice && !error && <div className="alert info"><span>{notice}</span><button className="link" onClick={() => setNotice('')}>OK</button></div>}
@@ -975,7 +962,7 @@ export default function App() {
           </button>
           <div className="side-body">
             <SummaryBar adm={adm} papers={papers} appearing={appearing} groups={sumRows} special={special} kind={test.kind || 'PRT'}
-              rules={`${SEAT_ORDERS[settings.seatOrder] || 'Seat order not chosen'}${settings.seatOrder2 && settings.seatOrder !== 'roll' ? `, then ${(SEAT_ORDERS[settings.seatOrder2] || '').toLowerCase()}` : ''} · girls rule ${settings.girlsLate?.on ? `from ${fmtTime(settings.girlsLate.after || '17:30')}` : 'off'} · brothers and sisters apart: ${settings.apart ? 'yes' : 'no'}`}
+              rules={`${SEAT_ORDERS[settings.seatOrder] || 'Seat order not chosen'}${settings.seatOrder2 && settings.seatOrder2 !== 'none' ? `, then ${(SEAT_ORDERS[settings.seatOrder2] || '').toLowerCase()}` : ''} · girls rule ${settings.girlsLate?.on ? `from ${fmtTime(settings.girlsLate.after || '17:30')}` : 'off'} · brothers and sisters apart: ${settings.apart ? 'yes' : 'no'}`}
               results={step === 'result' ? results : null} goRules={() => setStep('students')} />
           </div>
         </aside>
@@ -984,16 +971,6 @@ export default function App() {
       </div>
       <ConfirmHost />
     </div>
-  );
-}
-
-// Start screen: one headline, one line, one button
-function Landing({ go }) {
-  return (
-    <section className="landing">
-      <Seats3D />
-      <button className="btn primary lg" onClick={go} autoFocus>Create Seating Plan</button>
-    </section>
   );
 }
 
@@ -2244,20 +2221,26 @@ function SeatRules({ settings, setSettings, students }) {
   );
   return (
     <div className="rules">
-      <div className={`rule ${order ? '' : 'todo'}`}>
-        <span className="rule-l">1. Seat order</span>
-        <select value={order} onChange={(e) => setSettings((x) => ({ ...x, seatOrder: e.target.value }))} aria-label="Seat order">
-          <option value="" disabled>Choose a seat order…</option>
-          {Object.entries(SEAT_ORDERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select>
-        {order && order !== 'roll' && (
-          <label className="rule-then"><span className="muted small">then by <em>(optional, second rule)</em></span>
-            <select value={settings.seatOrder2 || ''} onChange={(e) => setSettings((x) => ({ ...x, seatOrder2: e.target.value }))} aria-label="Second seat order">
-              <option value="">{order === 'mixed' ? 'Roll number inside each batch' : 'Roll number'}</option>
-              {Object.entries(SEAT_ORDERS).filter(([k]) => !['mixed', 'roll', order].includes(k)).map(([k, l]) => <option key={k} value={k}>{l}{order === 'mixed' ? ' inside each batch' : ''}</option>)}
+      <div className={`rule ${order && settings.seatOrder2 ? '' : 'todo'}`}>
+        <span className="rule-l">1. Seat order <em className="muted small">(two layers: the first rule, then a second rule on top of it)</em></span>
+        <div className="rule-layers">
+          <label className="rule-then"><span className="muted small">First rule</span>
+            <select value={order} onChange={(e) => setSettings((x) => ({ ...x, seatOrder: e.target.value, seatOrder2: '' }))} aria-label="Seat order">
+              <option value="" disabled>Choose a seat order…</option>
+              {Object.entries(SEAT_ORDERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
           </label>
-        )}
+          {order && (
+            <label className="rule-then"><span className="muted small">then, on top of it</span>
+              <select value={settings.seatOrder2 || ''} onChange={(e) => setSettings((x) => ({ ...x, seatOrder2: e.target.value }))} aria-label="Second seat order">
+                <option value="" disabled>Choose the second rule…</option>
+                {order !== 'mixed' && <option value="mixed">Mixed batches (no two of one batch side by side)</option>}
+                {order !== 'roll' && Object.entries(SEAT_ORDERS).filter(([k]) => !['mixed', 'roll', order].includes(k)).map(([k, l]) => <option key={k} value={k}>{l}{order === 'mixed' ? ' inside each batch' : ''}</option>)}
+                <option value="none">No second rule</option>
+              </select>
+            </label>
+          )}
+        </div>
       </div>
       {COL[order] && students.length > 0 && (() => {
         const [k, w] = COL[order];
