@@ -223,6 +223,7 @@ export default function App() {
   // Capacity changed on step 1 for rooms and labs kept for monitoring / due fee students (this session only)
   const [pinCap, setPinCap] = useState(() => was('pinCap', {}));
   const remake = useRef(!!(saved && saved.made));
+  const madeKey = useRef('');
   const [showErr, setShowErr] = useState(false);
   const lastAt = useRef(0);
   useMotion();
@@ -230,6 +231,8 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(STORE, JSON.stringify(settings)); } catch { /* ignore */ }
   }, [settings]);
+  const inputsKey = JSON.stringify([adm ? adm.savedAt || adm.fileName : '', settings, lists, pinCap, studentMode, test.date, test.kind,
+    test.papers.map(({ done, ...p }) => p)]);
   useEffect(() => {
     if (remake.current) return; // wait until the saved seating is made again
     try { localStorage.setItem(PROGRESS, JSON.stringify({ step, smdCodes, test, cur, studentMode, lists, seed, view, started, pinCap, made: !!results, rules: { seatOrder: settings.seatOrder, seatOrder2: settings.seatOrder2, apart: settings.apart, pins: settings.pins, girlsLate: settings.girlsLate } })); } catch { /* ignore */ }
@@ -726,6 +729,7 @@ export default function App() {
         out.push({ paper: { ...unit, id: `${unit.id}-${kind}`, name: `${unit.name} · ${kind} seating` }, kind, index: out.length, result: part, batches: [...new Set(part.assigned.concat(part.unseated).map((x) => x.Batch))].map((b) => batchMap[b]).filter(Boolean), students: part.assigned.length + part.unseated.length, overlapsWith: overNames });
       }
     });
+    madeKey.current = inputsKey;
     setResults(out); setSeed(newSeed); setView(0); setStep(to);
   }
   function prepare() {
@@ -810,7 +814,13 @@ export default function App() {
   const labsNeeded = curP ? curP.slots.some((s) => countSlot(curP, s).online > 0) : false;
   const offlineNeeded = curP ? curP.slots.some((s) => s.batches.length && planOf(s).offNeed > 0) : false;
 
-  const landing = !started && !adm;
+  // no start page while a saved test in progress is being opened again (the admission list is read in the background)
+  const landing = !started && !adm && !(saved && saved.step && saved.step !== 'students');
+  // A seating belongs to the choices it was made from: any later change on an earlier step (admission list, rules,
+  // lists, test, papers, online / offline, labs, rooms) clears it, so Paper codes and Seating lock until it is made again
+  useEffect(() => {
+    if (results && madeKey.current && madeKey.current !== inputsKey) { madeKey.current = ''; setResults(null); }
+  }, [inputsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // after a refresh: once the admission list is back, make the seating again (same shuffle) and stay on the same step
   useEffect(() => {
     if (!remake.current || !adm) return;
