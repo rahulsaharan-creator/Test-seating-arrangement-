@@ -428,9 +428,13 @@ export default function App() {
   // earlier one fills. Papers of the same test never block each other's seats (they are seated together).
   // plan[slotId] (the same for every paper of a test) = { taken: { labs, rooms }, labs, rooms, offNeed, c, roomList }
   const plan = {};
-  for (const x of allSlots) {
+  // Same order as the real seating (run): special batch seatings first, then by start time, so a special batch
+  // keeps its labs even when another seating starts at the same time
+  const isTop = (x) => (x.used.some((s) => s.top) ? 1 : 0);
+  const seatOrder = [...allSlots].sort((a, b) => isTop(b) - isTop(a) || mins(a.w.start) - mins(b.w.start));
+  for (const x of seatOrder) {
     const taken = { labs: {}, rooms: {} };
-    for (const y of allSlots) {
+    for (const y of seatOrder) {
       if (y === x) break;
       if (!x.shifts.some((a) => y.shifts.some((b) => clash(a, b)))) continue;
       const same = shiftKey(x.shifts) === shiftKey(y.shifts);
