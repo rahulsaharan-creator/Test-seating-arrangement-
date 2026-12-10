@@ -96,7 +96,17 @@ function initialTest() {
 // Work in progress stays in this browser (like the Counselling Planner): a refresh opens the same step with the same
 // test, papers, lists and paper codes; the seating is made again with the same shuffle, so every seat is the same
 const PROGRESS = 'seating-progress-v2';
-const saved = (() => { try { return JSON.parse(localStorage.getItem(PROGRESS)) || null; } catch { return null; } })();
+// progress saved by the earlier version (v1: online batches listed) is carried over, so an update never loses work
+const saved = (() => {
+  try {
+    const v2 = JSON.parse(localStorage.getItem(PROGRESS));
+    const v1 = JSON.parse(localStorage.getItem('seating-progress-v1'));
+    const empty = (x) => !x || !x.test || !(x.test.papers || []).some((p) => (p.courses || []).length);
+    if (!empty(v2) || empty(v1)) { if (v1 && !empty(v2)) localStorage.removeItem('seating-progress-v1'); return v2 || null; }
+    const papers = (v1.test.papers || []).map((p) => ({ ...p, slots: (p.slots || []).map((x) => ({ ...x, off: x.off || (x.mode === 'Both' ? (x.batches || []).filter((b) => !(x.online || []).includes(b)) : []) })) }));
+    return { ...v1, test: { ...v1.test, papers } };
+  } catch { return null; }
+})();
 const was = (k, d) => (saved && saved[k] !== undefined ? saved[k] : d);
 
 const pl = (n, w) => `${n.toLocaleString('en-IN')} ${w}${n === 1 ? '' : /(ch|sh|s|x)$/.test(w) ? 'es' : 's'}`;
