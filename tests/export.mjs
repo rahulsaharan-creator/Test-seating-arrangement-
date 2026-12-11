@@ -3,7 +3,7 @@ import fs from 'fs';
 import ExcelJS from 'exceljs';
 import defaults from '../src/data/defaults.json' with { type: 'json' };
 import { allocate } from '../src/lib/engine.js';
-import { buildWorkbook, buildWorkbookAll, buildNoticeBoard } from '../src/lib/exporter.js';
+import { buildWorkbook, buildWorkbookAll, buildNoticeBoard, seatingLayout } from '../src/lib/exporter.js';
 let fails = 0; const ok = (c, m) => { console.log(`${c ? 'ok  ' : 'FAIL'} - ${m}`); if (!c) fails++; };
 const mk = (n, batch, start) => Array.from({ length: n }, (_, i) => ({ Roll_Number: String(start + i), Student_Name: `Demo ${start + i}`, Gender: i % 3 ? 'Male' : 'Female', Course: 'Demo', Batch: batch, Medium: 'Hindi' }));
 const order = ['GP', 'M1', 'M2'];
@@ -28,7 +28,9 @@ let sections = 0; nb.getWorksheet('Notice_Board').eachRow((r) => { if (String(r.
 ok(sections === 2, 'one notice board with both papers');
 const all = buildWorkbookAll(ExcelJS, [{ result: p1, meta: { ...meta1, paper: 'Paper 1' } }, { result: p2, meta: { ...meta2, paper: 'Paper 2' } }], { dateISO: '2026-11-15', dayTitle: 'Demo test' });
 const sl2 = all.getWorksheet('Student_list');
-ok(sl2.rowCount - 1 === p1.assigned.length + p2.assigned.length && sl2.getRow(1).values.includes('Paper'), 'one workbook: Student_list has every student of both papers and a Paper column');
+ok(sl2.rowCount - 1 === p1.assigned.length + p2.assigned.length && !sl2.getRow(1).values.includes('Paper') && sl2.getRow(1).values.includes('Paper code') && !sl2.getRow(1).values.includes('CB'), 'one workbook: Student_list has every student, a Paper code column, no Paper or CB column');
+ok(!all.getWorksheet('Room_Layout'), 'no Room_Layout sheet');
+ok(!all.getWorksheet('Seating Arrangement (All)') === !all.worksheets.some(() => [p1, p2].some((p) => p.assigned.some((st) => st.Flag === 'Due fee'))), 'Seating Arrangement (All) only with due fee students');
 ok(all.worksheets.filter((w) => w.name.startsWith('Attendance')).length === 1, 'one workbook: a single Attendance sheet');
 fs.mkdirSync('tests/out', { recursive: true });
 await wb.xlsx.writeFile('tests/out/demo_paper1.xlsx'); await nb.xlsx.writeFile('tests/out/demo_notice_board.xlsx'); await all.xlsx.writeFile('tests/out/demo_all_papers.xlsx');
@@ -39,16 +41,25 @@ await wb.xlsx.writeFile('tests/out/demo_paper1.xlsx'); await nb.xlsx.writeFile('
   const w = buildWorkbook(ExcelJS, pr, meta2);
   const room = pr.usedRooms.find((r) => r.building === 'GP' && String(r.room) === '1');
   let row = null; w.getWorksheet('Raw_Data').eachRow((r) => { if (r.getCell(1).value === 'GP' && String(r.getCell(2).value) === '1') row = r; });
-  ok(room && row && row.getCell(3).value === room.base && row.getCell(4).value === room.used, `Raw_Data shows the original capacity ${room?.base} and ${room?.used} seated (test used ${room?.capacity} seats)`);
+  ok(String(w.getWorksheet('Raw_Data').getRow(1).values.filter(Boolean)) === 'Building,Room No.,Students Allotted', 'Raw_Data: Building, Room No., Students Allotted only');
+  ok(room && row && row.getCell(3).value === room.used, `Raw_Data shows the ${room?.used} students seated`);
 }
 // Papers at different times: the day list has a Time column, one row per student per time
 {
   const a = allocate(mk(40, 'TA1', 7000).map((x) => ({ ...x, _shifts: ['9:00 AM'] })), { ...cfg, flags: {}, pins: {}, seed: 2 });
   const b = allocate(mk(40, 'TA1', 7000).map((x) => ({ ...x, _shifts: ['2:00 PM'] })), { ...cfg, flags: {}, pins: {}, seed: 3 });
   const w = buildWorkbookAll(ExcelJS, [{ result: a, meta: { ...meta2, paper: 'Paper 1' } }, { result: b, meta: { ...meta2, paper: 'Paper 2', slots: [{ label: '', start: '14:00', end: '17:00' }] } }], { dateISO: '2026-11-15', dayTitle: 'Demo test' });
-  const ws = w.getWorksheet('Seating Arrangement (All)');
+  const ws = w.getWorksheet('Seating Arrangement');
   const head = ws.getRow(5).values.filter(Boolean);
   let n = 0, times = new Set(); ws.eachRow((r, i) => { if (i > 5) for (const c of [1, 7]) if (r.getCell(c).value) { n++; times.add(r.getCell(c + 4).value); } });
-  ok(head.filter((h) => h === 'Time').length === 2 && n === 80 && times.has('9:00 AM') && times.has('2:00 PM'), `two times: Time column (${head.join(', ')}), ${n} rows for 40 students x 2 papers`);
+  ok(head.filter((h) => h === 'Time').length === 2 && n === 80 && times.has('9AM') && times.has('2PM'), `two times: Time column (${head.join(', ')}), ${n} rows for 40 students x 2 papers`);
+  ok(String(ws.getRow(4).getCell(1).value).startsWith('Date:-') && !ws.getRow(4).values.some((v) => /Shift/.test(String(v))), 'date row shows only the date');
+}
+// Online in two shifts: Reg. No., Room No., Seat No., Shift 1, Shift 2 (no building); offline in two shifts: one Time "9AM/2PM"
+{
+  const on = seatingLayout([{ Roll_Number: '1', Mode: 'Online', Building: 'M1', 'Room No.': 'LAB-1', 'Seat No.': 3, _shifts: ['9:00 AM', '2:00 PM'] }]);
+  ok(on.heads.join() === 'Reg. No.,Room No.,Seat No.,Shift 1,Shift 2' && on.cells({ Roll_Number: '1', 'Room No.': 'LAB-1', 'Seat No.': 3, _shifts: ['9:00 AM', '2:00 PM'] }).join() === '1,LAB-1,3,9:00 AM,2:00 PM', 'online two shifts: both times, no building');
+  const off = seatingLayout([{ Roll_Number: '2', Mode: 'Offline', Building: 'GP', 'Room No.': '4', 'Seat No.': 1, _shifts: ['9:00 AM', '2:00 PM'] }]);
+  ok(off.heads.join() === 'Reg. No.,Building,Room No.,Seat No.,Time' && off.cells({ Roll_Number: '2', Building: 'GP', 'Room No.': '4', 'Seat No.': 1, _shifts: ['9:30 AM', '2:00 PM'] })[4] === '9:30AM/2PM', 'offline: building and one time 9:30AM/2PM');
 }
 console.log(fails ? `${fails} FAILED` : 'All export checks passed'); process.exit(fails ? 1 : 0);

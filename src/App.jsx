@@ -2,7 +2,7 @@ import React, { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import defaults from './data/defaults.json';
 import { allocate, capacity, naturalCompare, isGirl, roomKey, FLAGS, SEAT_ORDERS } from './lib/engine.js';
 import { buildWorkbookAll, fmtDateDMY, fmtTime } from './lib/exporter.js';
-import { noticeData, noticeBuildings, noticeFloors, noticePdf, floorText } from './lib/noticePdf.js';
+import { noticeData, noticePdf } from './lib/noticePdf.js';
 import { readAdmissions, readRooms, readRollList, parseRolls } from './lib/readers.js';
 import { parsePhaseList, groupPhases, seatSummary, fillPreview, rptFill, girlSwap } from './lib/plan.js';
 import { useMotion, Num, Seats3D, DoneMark, Scene } from './motion.jsx';
@@ -776,42 +776,38 @@ export default function App() {
   };
 
   const dayTitle = () => test.title || `${[...new Set((results || []).flatMap((x) => x.batches.map((b) => b.course)))].filter((c) => c && c !== 'Other').join(' & ') || 'Test'} Seating Arrangement`;
+  // Seatings with the paper codes the operator gave: the SMD sheet columns, the Paper code column and the "Batch:" line
+  // of the sheet and the notice board (batches without a code go under "No paper code")
+  function codedItems() {
+    const codeOf = {};
+    for (const c of smdCodes) if (c.name.trim()) for (const b of c.batches) codeOf[b] = c.name.trim();
+    const coded = Object.keys(codeOf).length > 0;
+    const withCode = (r) => (coded ? { ...r, assigned: r.assigned.map((st) => ({ ...st, CB: codeOf[st.Batch] || 'No paper code' })) } : r);
+    const codesIn = (r) => [...new Set(smdCodes.filter((c) => c.name.trim() && c.batches.some((b) => r.assigned.some((st) => st.Batch === b))).map((c) => c.name.trim()))];
+    const metaWith = (x) => { const m = metaFor(x); const cs = coded ? codesIn(x.result) : []; return cs.length ? { ...m, batchesLabel: cs.join(', ') } : m; };
+    return (results || []).filter((x) => x.batches.length).map((x) => ({ result: withCode(x.result), meta: metaWith(x) }));
+  }
   // One Excel file for every paper of the day
   async function download() {
-    const todo = results.filter((x) => x.batches.length);
     setBusy('Building the Excel file…');
     try {
       const ExcelJS = await loadExcel();
-      // SMD sheet columns = the paper codes the operator gave (batches without a code go under "No paper code")
-      const codeOf = {};
-      for (const c of smdCodes) if (c.name.trim()) for (const b of c.batches) codeOf[b] = c.name.trim();
-      const coded = Object.keys(codeOf).length > 0;
-      const withCode = (r) => (coded ? { ...r, assigned: r.assigned.map((st) => ({ ...st, CB: codeOf[st.Batch] || 'No paper code' })) } : r);
-      const codesIn = (r) => [...new Set(smdCodes.filter((c) => c.name.trim() && c.batches.some((b) => r.assigned.some((st) => st.Batch === b))).map((c) => c.name.trim()))];
-      const metaWith = (x) => { const m = metaFor(x); const cs = coded ? codesIn(x.result) : []; return cs.length ? { ...m, batchesLabel: cs.join(', ') } : m; };
-      const wb = buildWorkbookAll(ExcelJS, todo.map((x) => ({ result: withCode(x.result), meta: metaWith(x) })), { dateISO: test.date, dayTitle: dayTitle() });
+      const wb = buildWorkbookAll(ExcelJS, codedItems(), { dateISO: test.date, dayTitle: dayTitle() });
       saveBlob(new Blob([await wb.xlsx.writeBuffer()], { type: XLSX }), `${dayTitle().replace(/[^\w]+/g, '_')}_${fmtDateDMY(test.date)}.xlsx`);
     } catch (e) { setError(`Could not build the file: ${e.message}`); }
     setBusy('');
   }
-  // Notice board PDF in the layout of the "Seating Arrangement" sheet: one PDF per building, or one building and floor
-  const boardData = results ? noticeData(results.filter((x) => x.batches.length).map((x) => ({ result: x.result, meta: metaFor(x) }))) : [];
-  async function downloadBoard(building, floor) {
+  // Notice board PDF in the layout of the "Seating Arrangement" sheet: two PDFs only, without the due fee students
+  // (monitoring students included) and with them (operator, 11 Dec 2026)
+  const boardData = results ? noticeData(codedItems()) : [];
+  async function downloadBoard(withDue) {
     setBusy('Building the notice board PDF…');
     try {
       const { jsPDF } = await import('jspdf');
       const autoTable = (await import('jspdf-autotable')).default;
-      const blds = building === '*' ? noticeBuildings(boardData) : [building];
-      let n = 0;
-      for (const b of blds) {
-        const floors = building !== '*' && floor !== '*' ? [floor] : noticeFloors(boardData, b);
-        const blob = noticePdf(jsPDF, autoTable, boardData, { dateISO: test.date, dayTitle: dayTitle(), building: b, floors });
-        if (!blob) continue;
-        saveBlob(blob, `Notice_board_${b.replace(/[^\w-]+/g, '_')}${building !== '*' && floor !== '*' ? `_${floorText(floor).replace(/[^\w-]+/g, '_')}` : ''}_${fmtDateDMY(test.date)}.pdf`);
-        n++;
-        await new Promise((r) => setTimeout(r, 300));
-      }
-      if (!n) setError('No students for that building and floor.');
+      const blob = noticePdf(jsPDF, autoTable, boardData, { dateISO: test.date, dayTitle: dayTitle(), keep: withDue ? () => true : (st) => st.Flag !== 'Due fee' });
+      if (!blob) setError('No students for this notice board.');
+      else saveBlob(blob, `Notice_board_${withDue ? 'with_due_fee' : 'without_due_fee'}_${fmtDateDMY(test.date)}.pdf`);
     } catch (e) { setError(`Could not build the notice board: ${e.message}`); }
     setBusy('');
   }
@@ -2483,10 +2479,7 @@ function SmdCodes({ batches, codes, setCodes }) {
 function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoard, boardData = [], back, dateISO }) {
   const [menu, setMenu] = useState(false);
   const [board, setBoard] = useState(false);
-  const [bld, setBld] = useState('*');
-  const [fl, setFl] = useState('*');
-  const boardBlds = noticeBuildings(boardData);
-  const boardFloors = bld === '*' ? [] : noticeFloors(boardData, bld);
+  const hasDue = boardData.some((p) => p.rows.some((st) => st.Flag === 'Due fee'));
   const [look, setLook] = useState('cards');
   const n = (v) => Number(v || 0).toLocaleString('en-IN');
   const all = results.flatMap((x) => x.result.assigned), unseated = results.flatMap((x) => x.result.unseated);
@@ -2516,25 +2509,13 @@ function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoar
       </div>
       {!ok && <div className="alert bad"><span>They are in the Not_Seated sheet with the reason. Add a building or room and prepare again.</span><button className="btn sm" onClick={back}>Add rooms</button></div>}
       <div className="ractions">
-        <button className="btn cta xl" onClick={download} disabled={!files} title="Seating plan, student list, attendance, SMD, room layout and master list in one Excel file">{Ico.down}Download seating sheet</button>
+        <button className="btn cta xl" onClick={download} disabled={!files} title="Seating plan, student list, attendance, SMD and master list in one Excel file">{Ico.down}Download seating sheet</button>
         <div className="menu">
           <button className="btn secondary" onClick={() => setBoard(!board)} aria-expanded={board}>Notice board PDF ▾</button>
           {board && (
-            <div className="menu-list boardbox">
-              <label className="field"><span>Building</span>
-                <select value={bld} onChange={(e) => { setBld(e.target.value); setFl('*'); }}>
-                  <option value="*">Every building (one PDF each)</option>
-                  {boardBlds.map((b) => <option key={b} value={b}>{b}</option>)}
-                </select>
-              </label>
-              <label className="field"><span>Floor (optional)</span>
-                <select value={fl} disabled={bld === '*'} onChange={(e) => setFl(e.target.value)}>
-                  <option value="*">{bld === '*' ? 'Every floor' : 'Every floor (whole building)'}</option>
-                  {boardFloors.map((f) => <option key={f} value={f}>{floorText(f)}</option>)}
-                </select>
-              </label>
-              <button className="btn cta" onClick={() => { setBoard(false); downloadBoard(bld, fl); }}>{Ico.down}Download PDF for notice board</button>
-              <small className="muted">Same layout as the Seating Arrangement sheet. One PDF per building; with every floor, each floor starts on a new page.</small>
+            <div className="menu-list">
+              <button onClick={() => { setBoard(false); downloadBoard(false); }}>Without due fee students<small>Everyone else, monitoring students included</small></button>
+              {hasDue && <button onClick={() => { setBoard(false); downloadBoard(true); }}>With due fee students<small>Everyone, due fee students included</small></button>}
             </div>
           )}
         </div>

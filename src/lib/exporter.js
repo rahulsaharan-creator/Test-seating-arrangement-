@@ -53,6 +53,26 @@ const inRoom = (rows, room) => rows.filter((s) => s.Building === room.building &
 // seats really set for the test
 const capOf = (room) => Number(room.base ?? room.capacity);
 
+const flat = { horizontal: 'center', vertical: 'middle' }; // no wrap: Excel keeps the row height as set
+// "9:00 AM" -> "9AM", "9:30 AM" -> "9:30AM"
+const shortTime = (t) => String(t || '').replace(':00', '').replace(/\s+/g, '');
+/**
+ * Columns of the Seating Arrangement sheet and the notice board PDF (operator, 11 Dec 2026):
+ * online only: Reg. No., Room No., Seat No. and the time of each shift (Shift 1, Shift 2), no building;
+ * with offline students: Reg. No., Building, Room No., Seat No. and one Time column ("9AM/2PM" for two shifts).
+ */
+export function seatingLayout(rows) {
+  const offline = rows.some((st) => st.Mode !== 'Online');
+  const nShift = Math.max(1, ...rows.map((st) => (st._shifts || []).length));
+  if (!offline) {
+    const times = nShift > 1 ? Array.from({ length: nShift }, (_, i) => `Shift ${i + 1}`) : ['Time'];
+    return { heads: ['Reg. No.', 'Room No.', 'Seat No.', ...times], widths: [9.66, 10.66, 10.11, ...times.map(() => 11)],
+      cells: (st) => [asNum(st.Roll_Number), roomVal(st['Room No.']), st['Seat No.'], ...times.map((_, i) => (st._shifts || [])[i] || '')] };
+  }
+  return { heads: ['Reg. No.', 'Building', 'Room No.', 'Seat No.', 'Time'], widths: [9.66, 10.55, 10.66, 10.11, 12],
+    cells: (st) => [asNum(st.Roll_Number), st.Building, roomVal(st['Room No.']), st['Seat No.'], (st._shifts || []).map(shortTime).join('/')] };
+}
+
 export function buildWorkbook(ExcelJS, result, meta) {
   return buildWorkbookAll(ExcelJS, [{ result, meta }], { dateISO: meta.dateISO, dayTitle: meta.title });
 }
@@ -79,11 +99,12 @@ export function buildWorkbookAll(ExcelJS, items, day) {
   // ---------- Raw_Data
   {
     const ws = wb.addWorksheet('Raw_Data');
-    ws.columns = [...paperCol.map(() => ({ width: 24 })), { width: 12 }, { width: 12 }, { width: 18 }, { width: 18 }];
-    head(ws, 1, [...paperCol, 'Building', 'Room No.', 'Seating Capacity', 'Students Allotted']);
+    // Building, Room No. and the students in it (operator, 11 Dec 2026: no Paper and no Seating Capacity column)
+    ws.columns = [{ width: 12 }, { width: 12 }, { width: 18 }];
+    head(ws, 1, ['Building', 'Room No.', 'Students Allotted']);
     let r = 2;
     for (const p of P) for (const room of p.rooms) {
-      [...(many ? [p.name] : []), room.building, roomVal(room.room), capOf(room), room.used].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c); });
+      [room.building, roomVal(room.room), room.used].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c); });
       r++;
     }
     ws.views = [{ state: 'frozen', ySplit: 1 }];
@@ -92,13 +113,14 @@ export function buildWorkbookAll(ExcelJS, items, day) {
   // ---------- Student_list (the main sheet: every student of every paper)
   {
     const ws = wb.addWorksheet('Student_list');
-    const heads = ['Roll_Number', 'Student_Name', 'Gender', 'Course', 'Batch', 'Medium', 'Date', ...paperCol, ...shiftCols, 'Building', 'Room No.', 'Seat No.', 'CB', 'Mode', 'Flag'];
+    // no Paper column; the SMD paper code in "Paper code" (operator, 11 Dec 2026)
+    const heads = ['Roll_Number', 'Student_Name', 'Gender', 'Course', 'Batch', 'Medium', 'Date', ...shiftCols, 'Building', 'Room No.', 'Seat No.', 'Paper code', 'Mode', 'Flag'];
     ws.columns = heads.map((h) => ({ header: h, key: h, width: h === 'Student_Name' ? 30 : h === 'Paper' ? 24 : 12 }));
     ws.getRow(1).eachCell((c) => style(c, { bold: true, size: 11, color: C.green, bg: C.headFill }));
     const all = P.flatMap((p) => p.rows.map((r) => ({ r, p }))).sort((a, b) => naturalCompare(a.r.Roll_Number, b.r.Roll_Number));
     for (const { r, p } of all) {
       ws.addRow({
-        ...r, Roll_Number: asNum(r.Roll_Number), Date: dateVal, Paper: r.Paper || p.name,
+        ...r, Roll_Number: asNum(r.Roll_Number), Date: dateVal, 'Paper code': r.CB,
         ...Object.fromEntries(shiftCols.map((c, i) => [c, (r._shifts || p.shiftLabels)[i] || ''])), 'Room No.': roomVal(r['Room No.']),
       });
     }
@@ -116,28 +138,24 @@ export function buildWorkbookAll(ExcelJS, items, day) {
     // Papers at different times (2 Dec 2026): a Time column shows when each student sits; a student with two papers at
     // different times gets one row per time (each with its own seat).
     const timeOf = (st) => (st._shifts || []).join(' / ');
+    const lay = seatingLayout(P.flatMap((p) => p.rows).filter(keep));
     const seen = new Set();
     const rows = P.flatMap((p) => p.rows).filter(keep).filter((st) => { const k = `${st.Roll_Number}|${timeOf(st)}`; return seen.has(k) ? false : seen.add(k); })
       .sort((a, b) => naturalCompare(a.Roll_Number, b.Roll_Number) || clock(a._shifts?.[0]) - clock(b._shifts?.[0]));
-    const withTime = new Set(rows.map(timeOf)).size > 1;
-    const heads = ['Reg. No.', 'Building', 'Room No.', 'Seat No.', ...(withTime ? ['Time'] : [])];
+    const { heads, widths, cells } = lay;
     const w = heads.length, last = 2 * w + 1;
-    const widths = [9.66, 10.55, 10.66, 10.11, ...(withTime ? [16] : [])];
     ws.columns = [...widths, 10.78, ...widths].map((x) => ({ width: x }));
     const on = rows.some((st) => st.Mode === 'Online'), off = rows.some((st) => st.Mode !== 'Online');
     const modeLabel = on && off ? 'Online+Offline Test' : on ? 'Online Test' : 'Offline Test';
     const batches = [...new Set(P.flatMap((p) => String(p.meta.batchesLabel || '').split(', ').filter(Boolean)))];
-    const starts = [...new Set(P.flatMap((p) => p.shiftStarts))].sort((a, b) => a.localeCompare(b));
     let r = 1;
     titleRow(ws, r, day.dayTitle || P[0]?.meta.title || 'Seating Arrangement', last, { bold: true, size: 22, color: C.navy, bg: C.titleFill, border: med });
     ws.getRow(r).height = 41.7; r++;
     ws.getRow(r).height = 23.85; titleRow(ws, r++, `Mode: ${modeLabel}`, last, { bold: true, size: 13, color: C.navy, bg: C.subFill, border: med });
     ws.getRow(r).height = 23.85; titleRow(ws, r++, `Batch: ${batches.join(', ')}`, last, { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: med });
     const left = { horizontal: 'left', vertical: 'middle', wrapText: true };
-    ws.mergeCells(r, 1, r, w); ws.mergeCells(r, w + 2, r, last);
-    ws.getCell(r, 1).value = `Date:- ${fmtDateDMY(dateISO)}`;
-    ws.getCell(r, w + 2).value = starts.map((t, k) => `Shift${k + 1}:- ${fmtTime(t)}`).join(',    ');
-    for (let c = 1; c <= last; c++) style(ws.getCell(r, c), { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: c === w + 1 ? null : med, align: c <= w ? left : center });
+    // only the date of the paper (the times are in the columns)
+    titleRow(ws, r, `Date:- ${fmtDateDMY(dateISO)}`, last, { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: med, align: left });
     ws.getRow(r).height = 23.85; r++;
     ws.getRow(r).height = 19.8;
     heads.forEach((h, k) => {
@@ -148,13 +166,14 @@ export function buildWorkbookAll(ExcelJS, items, day) {
     for (let k = 0; k < half; k++) {
       [[rows[k], 1], [rows[k + half], w + 2]].forEach(([st, col]) => {
         if (!st) return;
-        [asNum(st.Roll_Number), st.Building, roomVal(st['Room No.']), st['Seat No.'], ...(withTime ? [timeOf(st)] : [])].forEach((v, jj) => { const c = ws.getCell(r + k, col + jj); c.value = v; style(c); });
+        cells(st).forEach((v, jj) => { const c = ws.getCell(r + k, col + jj); c.value = v; style(c); });
       });
     }
     ws.pageSetup = { orientation: 'portrait', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: MARGINS, printTitlesRow: '5:5' };
   };
   seatingSheet('Seating Arrangement', (st) => st.Flag !== 'Due fee');
-  seatingSheet('Seating Arrangement (All)', () => true);
+  // with due fee students only when the planner has due fee students in this seating
+  if (P.some((p) => p.rows.some((st) => st.Flag === 'Due fee'))) seatingSheet('Seating Arrangement (All)', () => true);
 
   // ---------- Attendance: one sheet, a block per paper and room, each on its own page. A paper sat in two shifts has
   // one block per room with a signature column for each shift (the students keep the same seat).
@@ -180,17 +199,18 @@ export function buildWorkbookAll(ExcelJS, items, day) {
         if (g.paper && !occ.length) continue;
         const ncol = 3 + g.labels.length;
         titleRow(ws, r++, `${room.building}  |  Room ${room.room}  |  ${fmtDateLong(dateISO)}  |  ${g.labels.join(' & ')}  (${occ.length} students)`, ncol,
-          { bold: true, size: 12, color: C.navy, bg: C.titleFill });
+          { bold: true, size: 12, color: C.navy, bg: C.titleFill, align: flat });
         ws.getRow(r - 1).height = 21.75;
-        head(ws, r, ['Reg. No.', 'Student Name', 'Seat No.', ...g.labels.map((l) => `Signature  (${l})`)], { bold: true, size: 11, color: C.green, bg: C.headFill });
+        head(ws, r, ['Reg. No.', 'Student Name', 'Seat No.', ...g.labels.map((l) => `Signature  (${l})`)], { bold: true, size: 11, color: C.green, bg: C.headFill, align: flat });
         ws.getRow(r++).height = 19.8;
         occ.forEach((s, k) => {
           const bg = k % 2 ? C.grey : C.white;
-          [asNum(s.Roll_Number), s.Student_Name, s['Seat No.'], ...g.labels.map(() => null)].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c, { color: 'FF000000', bg, align: j === 1 ? { horizontal: 'left', vertical: 'middle' } : center }); });
+          [asNum(s.Roll_Number), s.Student_Name, s['Seat No.'], ...g.labels.map(() => null)].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c, { color: 'FF000000', bg, align: j === 1 ? { horizontal: 'left', vertical: 'middle' } : flat }); });
           ws.getRow(r).height = 16.8;
           r++;
         });
         titleRow(ws, r, `Total: ${occ.length} students`, ncol, { bold: true, color: C.brown, bg: C.totFill, align: { horizontal: 'right', vertical: 'middle' } });
+        ws.getRow(r).height = 16.8;
         ws.getRow(r).addPageBreak();
         r += 3;
       }
@@ -254,39 +274,6 @@ export function buildWorkbookAll(ExcelJS, items, day) {
       }
     }
     ws.views = [{ state: 'frozen', ySplit: 1 }];
-  }
-
-  // ---------- Room_Layout: seat grid per room (seats run down each column, like the room list)
-  {
-    const ws = wb.addWorksheet('Room_Layout');
-    let r = 1;
-    const allRooms = P.flatMap((p) => p.rooms);
-    const colsOf = (x) => x.cols || Math.min(10, Math.max(2, Math.ceil(x.capacity / 12)));
-    ws.columns = Array.from({ length: Math.max(4, ...allRooms.map(colsOf)) }, () => ({ width: 15 }));
-    for (const p of P) for (const room of p.rooms) {
-      const cols = colsOf(room);
-      const nrows = Math.ceil(room.capacity / cols);
-      const bySeat = {};
-      inRoom(p.rows, room).forEach((s) => { bySeat[s['Seat No.']] = s; });
-      titleRow(ws, r++, `${many ? `${p.name} | ` : ''}${room.building} | Room No. ${room.room} | Strength ${capOf(room)} | Allotted ${room.used}`, cols,
-        { bold: true, size: 12, color: C.navy, bg: C.titleFill });
-      for (let i = 0; i < cols; i++) { const c = ws.getCell(r, i + 1); c.value = 'Seat / Reg. No.'; style(c, { bold: true, color: C.green, bg: C.headFill }); }
-      r++;
-      for (let i = 0; i < nrows; i++) {
-        for (let j = 0; j < cols; j++) {
-          const seat = j * nrows + i + 1;
-          if (seat > room.capacity) continue;
-          const s = bySeat[seat];
-          const c = ws.getCell(r, j + 1);
-          c.value = s ? `Seat ${seat}\n${s.Roll_Number}` : `Seat ${seat}\n—`;
-          style(c, { bg: s ? C.white : C.grey });
-        }
-        ws.getRow(r).height = 28;
-        r++;
-      }
-      ws.getRow(r - 1).addPageBreak();
-      r += 1;
-    }
   }
 
   // ---------- Master_List: building entrance display (notice board), every paper on one sheet
