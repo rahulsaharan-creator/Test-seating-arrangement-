@@ -2,7 +2,7 @@ import React, { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import defaults from './data/defaults.json';
 import { allocate, capacity, naturalCompare, isGirl, roomKey, FLAGS, SEAT_ORDERS } from './lib/engine.js';
 import { buildWorkbookAll, fmtDateDMY, fmtTime } from './lib/exporter.js';
-import { noticeData, noticePdf } from './lib/noticePdf.js';
+import { noticeData, noticePdf, attendancePdf, smdPdf } from './lib/noticePdf.js';
 import { readAdmissions, readRooms, readRollList, parseRolls } from './lib/readers.js';
 import { parsePhaseList, groupPhases, seatSummary, fillPreview, rptFill, girlSwap } from './lib/plan.js';
 import { useMotion, Num, Seats3D, DoneMark, Scene } from './motion.jsx';
@@ -800,14 +800,19 @@ export default function App() {
   // Notice board PDF in the layout of the "Seating Arrangement" sheet: two PDFs only, without the due fee students
   // (monitoring students included) and with them (operator, 11 Dec 2026)
   const boardData = results ? noticeData(codedItems()) : [];
-  async function downloadBoard(withDue) {
-    setBusy('Building the notice board PDF…');
+  // what: 'board' (without due fee), 'boardDue' (with due fee), 'attendance' or 'smd': one PDF each
+  async function downloadBoard(what) {
+    setBusy('Building the PDF…');
     try {
       const { jsPDF } = await import('jspdf');
       const autoTable = (await import('jspdf-autotable')).default;
-      const blob = noticePdf(jsPDF, autoTable, boardData, { dateISO: test.date, dayTitle: dayTitle(), keep: withDue ? () => true : (st) => st.Flag !== 'Due fee' });
-      if (!blob) setError('No students for this notice board.');
-      else saveBlob(blob, `Notice_board_${withDue ? 'with_due_fee' : 'without_due_fee'}_${fmtDateDMY(test.date)}.pdf`);
+      const day = { dateISO: test.date, dayTitle: dayTitle() };
+      const blob = what === 'attendance' ? attendancePdf(jsPDF, autoTable, codedItems(), day)
+        : what === 'smd' ? smdPdf(jsPDF, autoTable, codedItems(), day)
+          : noticePdf(jsPDF, autoTable, boardData, { ...day, keep: what === 'boardDue' ? () => true : (st) => st.Flag !== 'Due fee' });
+      const name = { board: 'Notice_board_without_due_fee', boardDue: 'Notice_board_with_due_fee', attendance: 'Attendance', smd: 'SMD' }[what];
+      if (!blob) setError('No students for this PDF.');
+      else saveBlob(blob, `${name}_${fmtDateDMY(test.date)}.pdf`);
     } catch (e) { setError(`Could not build the notice board: ${e.message}`); }
     setBusy('');
   }
@@ -2511,11 +2516,13 @@ function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoar
       <div className="ractions">
         <button className="btn cta xl" onClick={download} disabled={!files} title="Seating plan, student list, attendance, SMD and master list in one Excel file">{Ico.down}Download seating sheet</button>
         <div className="menu">
-          <button className="btn secondary" onClick={() => setBoard(!board)} aria-expanded={board}>Notice board PDF ▾</button>
+          <button className="btn secondary" onClick={() => setBoard(!board)} aria-expanded={board}>PDF ▾</button>
           {board && (
             <div className="menu-list">
-              <button onClick={() => { setBoard(false); downloadBoard(false); }}>Without due fee students<small>Everyone else, monitoring students included</small></button>
-              {hasDue && <button onClick={() => { setBoard(false); downloadBoard(true); }}>With due fee students<small>Everyone, due fee students included</small></button>}
+              <button onClick={() => { setBoard(false); downloadBoard('board'); }}>Notice board · without due fee students<small>Everyone else, monitoring students included</small></button>
+              {hasDue && <button onClick={() => { setBoard(false); downloadBoard('boardDue'); }}>Notice board · with due fee students<small>Everyone, due fee students included</small></button>}
+              <button onClick={() => { setBoard(false); downloadBoard('attendance'); }}>Attendance sheet<small>One PDF, every room on its own page</small></button>
+              <button onClick={() => { setBoard(false); downloadBoard('smd'); }}>SMD sheet<small>One PDF, students per room by paper code</small></button>
             </div>
           )}
         </div>

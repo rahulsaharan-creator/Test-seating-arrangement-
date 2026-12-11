@@ -47,7 +47,7 @@ export function noticePdf(jsPDF, autoTable, data, { dateISO, dayTitle, keep = ()
     startY: y, margin: { left: M, right: M }, head: [[...heads, '', ...heads]], body: Array.from({ length: half }, (_, i) => [...cell(rows[i]), '', ...cell(rows[i + half])]), theme: 'grid',
     styles: { font: 'helvetica', fontSize: 9, halign: 'center', valign: 'middle', textColor: [51, 51, 51], lineColor: LINE, lineWidth: 0.2, cellPadding: 1.2 },
     headStyles: { fillColor: HEAD_BG, textColor: GREEN, fontStyle: 'bold', fontSize: 9, lineColor: NAVY, lineWidth: 0.4 },
-    columnStyles: { [w]: { cellWidth: 4, fillColor: [255, 255, 255], lineWidth: 0 } },
+    columnStyles: { [w]: { cellWidth: 12, fillColor: [255, 255, 255], lineWidth: 0 } },
     didParseCell: (d) => { if (d.column.index === w) { d.cell.styles.lineWidth = 0; d.cell.styles.fillColor = [255, 255, 255]; } },
   });
   const n = doc.getNumberOfPages();
@@ -55,5 +55,95 @@ export function noticePdf(jsPDF, autoTable, data, { dateISO, dayTitle, keep = ()
     doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120);
     doc.text(`${fmtDateDMY(dateISO)} · page ${i} of ${n}`, W / 2, doc.internal.pageSize.getHeight() - 5, { align: 'center' });
   }
+  return doc.output('blob');
+}
+
+// ---------- Attendance PDF: one PDF for the whole day, as the Attendance sheet: every room on its own page, with a
+// signature column for each shift of the paper (operator, 11 Dec 2026: one PDF, not one per room)
+const MONTH = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const dateLong = (iso) => { const [, m, d] = iso.split('-').map(Number); return `${d} ${MONTH[m - 1]}`; };
+const inRoom = (rows, room) => rows.filter((s) => s.Building === room.building && String(s['Room No.']) === String(room.room));
+const pdfBase = (jsPDF, orientation = 'portrait') => {
+  const doc = new jsPDF({ orientation, unit: 'mm', format: 'a4', compress: true });
+  const W = doc.internal.pageSize.getWidth(), M = 10;
+  const band = (y, text, { size, bg, h, color = NAVY }) => {
+    doc.setFillColor(...bg); doc.setDrawColor(...NAVY); doc.setLineWidth(0.4); doc.rect(M, y, W - 2 * M, h, 'FD');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(size); doc.setTextColor(...color);
+    doc.text(text, W / 2, y + h / 2, { align: 'center', baseline: 'middle', maxWidth: W - 2 * M - 4 });
+    return y + h;
+  };
+  const footer = (label) => {
+    const n = doc.getNumberOfPages();
+    for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120); doc.text(`${label} · page ${i} of ${n}`, W / 2, doc.internal.pageSize.getHeight() - 5, { align: 'center' }); }
+  };
+  return { doc, W, M, band, footer };
+};
+const tableStyle = { font: 'helvetica', fontSize: 9, halign: 'center', valign: 'middle', textColor: [0, 0, 0], lineColor: LINE, lineWidth: 0.2, cellPadding: 1.4 };
+const headStyle = { fillColor: HEAD_BG, textColor: GREEN, fontStyle: 'bold', fontSize: 10, lineColor: NAVY, lineWidth: 0.3 };
+
+export function attendancePdf(jsPDF, autoTable, items, { dateISO }) {
+  const { doc, M, band, footer } = pdfBase(jsPDF);
+  let pages = 0;
+  for (const { result, meta } of items) {
+    const rows = result.assigned;
+    const starts = (meta.slots && meta.slots.length ? meta.slots.map((x) => x.start) : meta.shifts || []).filter(Boolean);
+    const groups = [];
+    starts.map(fmtTime).forEach((label, si) => {
+      const paper = (meta.slots || [])[si]?.paper;
+      const g = groups.find((x) => x.paper === paper);
+      if (g) g.labels.push(label); else groups.push({ paper, labels: [label] });
+    });
+    for (const g of groups) for (const room of result.usedRooms) {
+      const occ = inRoom(rows, room).filter((s) => !g.paper || s.Paper === g.paper).sort((a, b) => a['Seat No.'] - b['Seat No.']);
+      if (!occ.length) continue;
+      if (pages++) doc.addPage();
+      const y = band(M, `${room.building}  |  Room ${room.room}  |  ${dateLong(dateISO)}  |  ${g.labels.join(' & ')}  (${occ.length} students)`, { size: 12, bg: TITLE_BG, h: 9 });
+      autoTable(doc, {
+        startY: y + 2, margin: { left: M, right: M }, theme: 'grid',
+        head: [['Reg. No.', 'Student Name', 'Seat No.', ...g.labels.map((l) => `Signature (${l})`)]],
+        body: occ.map((s) => [String(s.Roll_Number), String(s.Student_Name || ''), String(s['Seat No.']), ...g.labels.map(() => '')]),
+        foot: [[{ content: `Total: ${occ.length} students`, colSpan: 3 + g.labels.length, styles: { halign: 'right' } }]],
+        styles: tableStyle, headStyles: headStyle, footStyles: { fillColor: [254, 243, 199], textColor: [113, 63, 18], fontStyle: 'bold' },
+        columnStyles: { 1: { halign: 'left' } }, alternateRowStyles: { fillColor: [243, 244, 246] }, showFoot: 'lastPage',
+      });
+    }
+  }
+  if (!pages) return null;
+  footer(`Attendance · ${fmtDateDMY(dateISO)}`);
+  return doc.output('blob');
+}
+
+// ---------- SMD PDF: one PDF, as the SMD sheet: per building, the students in each room by paper code, with totals
+export function smdPdf(jsPDF, autoTable, items, { dateISO, dayTitle }) {
+  const codes = [...new Set(items.flatMap((x) => x.result.assigned.map((s) => s.CB)))].filter(Boolean).sort(naturalCompare);
+  if (!items.some((x) => x.result.assigned.length)) return null;
+  const { doc, M, band, footer } = pdfBase(jsPDF, codes.length > 8 ? 'landscape' : 'portrait');
+  let y = band(M, `${dayTitle || 'Test'} · SMD · ${fmtDateDMY(dateISO)}`, { size: 14, bg: TITLE_BG, h: 10 }) + 3;
+  const many = items.length > 1;
+  for (const { result, meta } of items) {
+    if (!result.assigned.length) continue;
+    if (many) y = band(y, `${meta.paper || meta.title}`, { size: 11, bg: SUB_BG, h: 7 }) + 2;
+    const grand = codes.map(() => 0);
+    const body = [];
+    for (const b of [...new Set(result.usedRooms.map((x) => x.building))]) {
+      const bt = codes.map(() => 0);
+      for (const room of result.usedRooms.filter((x) => x.building === b)) {
+        const occ = inRoom(result.assigned, room);
+        const counts = codes.map((c) => occ.filter((s) => s.CB === c).length);
+        counts.forEach((n, i) => { bt[i] += n; });
+        body.push([b, String(room.room), ...counts.map((n) => (n ? String(n) : '')), String(occ.length)]);
+      }
+      bt.forEach((n, i) => { grand[i] += n; });
+      body.push([{ content: `${b} Total`, colSpan: 2, styles: { fontStyle: 'bold', fillColor: [219, 234, 254] } }, ...bt.map((n) => ({ content: String(n), styles: { fontStyle: 'bold', fillColor: [219, 234, 254] } })), { content: String(bt.reduce((a, n) => a + n, 0)), styles: { fontStyle: 'bold', fillColor: [219, 234, 254] } }]);
+    }
+    autoTable(doc, {
+      startY: y, margin: { left: M, right: M }, theme: 'grid',
+      head: [['Building', 'Room No.', ...codes, 'Grand Total']], body,
+      foot: [[{ content: many ? `${meta.paper || meta.title} Total` : 'Grand Total', colSpan: 2 }, ...grand.map(String), String(result.assigned.length)]],
+      styles: tableStyle, headStyles: headStyle, footStyles: { fillColor: SUB_BG, textColor: NAVY, fontStyle: 'bold' }, showFoot: 'lastPage',
+    });
+    y = doc.lastAutoTable.finalY + 8;
+  }
+  footer(`SMD · ${fmtDateDMY(dateISO)}`);
   return doc.output('blob');
 }
