@@ -87,6 +87,14 @@ const shortTime = (t) => String(t || '').replace(':00', '').replace(/\s+/g, '');
  * with offline students: Reg. No., Building, Room No., Seat No. and one Time column ("9AM/2PM" for two shifts).
  */
 export function seatingLayout(rows) {
+  // multi-day test: every student has a date; Reg. No., Date, Room No., Seat No., Paper 1, Paper 2 (12 Dec 2026)
+  if (rows.some((st) => st._date)) {
+    const two = rows.some((st) => (st._shifts || []).length > 1);
+    const times = two ? ['Paper 1', 'Paper 2'] : ['Time'];
+    const dm = (iso) => { const [, m, d] = String(iso).split('-').map(Number); return `${d} ${MONTHS[m - 1].slice(0, 3)}`; };
+    return { heads: ['Reg. No.', 'Date', 'Room No.', 'Seat No.', ...times], widths: [9.66, 8, 10.66, 8, ...times.map(() => 10)],
+      cells: (st) => [asNum(st.Roll_Number), dm(st._date), roomVal(st['Room No.']), st['Seat No.'], ...times.map((_, i) => shortTime((st._shifts || [])[i] || ''))] };
+  }
   const offline = rows.some((st) => st.Mode !== 'Online');
   const nShift = Math.max(1, ...rows.map((st) => (st._shifts || []).length));
   if (!offline) {
@@ -359,3 +367,5 @@ export function buildNoticeBoard(ExcelJS, items, dayMeta) {
   noticeBoard(wb.addWorksheet('Notice_Board'), papers, dayMeta);
   return textFormat(wb);
 }
+
+export { style, titleRow, textFormat, C, med, fill, asNum, roomVal, MONTHS };

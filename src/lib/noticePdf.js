@@ -24,13 +24,14 @@ const headStyle = { fillColor: HEAD_BG, textColor: GREEN, fontStyle: 'bold', fon
 
 // One PDF for the whole day: every paper, online and offline together, sorted by roll number, in the columns of the
 // Seating Arrangement sheet. keep = which students (e.g. no due fee students).
-export function noticePdf(jsPDF, autoTable, data, { dateISO, dayTitle, keep = () => true }) {
+export function noticePdf(jsPDF, autoTable, data, { dateISO, dayTitle, keep = () => true, dateText = '' }) {
   const seen = new Set();
   const rows = data.flatMap((p) => p.rows).filter(keep)
     .filter((st) => { const k = `${st.Roll_Number}|${(st._shifts || []).join('/')}`; return seen.has(k) ? false : seen.add(k); })
     .sort((a, b) => naturalCompare(a.Roll_Number, b.Roll_Number));
   if (!rows.length) return null;
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+  const wide = seatingLayout(rows).heads.length >= 6; // multi-day: Date and two papers need landscape
+  const doc = new jsPDF({ orientation: wide ? 'landscape' : 'portrait', unit: 'mm', format: 'a4', compress: true });
   const W = doc.internal.pageSize.getWidth(), M = 10;
   const band = (y, text, { size, bg, h }) => {
     doc.setFillColor(...bg); doc.setDrawColor(...NAVY); doc.setLineWidth(0.5); doc.rect(M, y, W - 2 * M, h, 'FD');
@@ -43,7 +44,7 @@ export function noticePdf(jsPDF, autoTable, data, { dateISO, dayTitle, keep = ()
   let y = band(M, dayTitle || 'Test Seating Arrangement', { size: 14, bg: TITLE_BG, h: 11 });
   y = band(y, `Mode: ${on && off ? 'Online+Offline Test' : on ? 'Online Test' : 'Offline Test'}`, { size: 12, bg: SUB_BG, h: 8 });
   y = band(y, `Batch: ${batches.join(', ')}`, { size: 12, bg: SUB_BG, h: 8 });
-  y = band(y, `Date:- ${fmtDateDMY(dateISO)}`, { size: 12, bg: SUB_BG, h: 8 });
+  y = band(y, dateText || `Date:- ${fmtDateDMY(dateISO)}`, { size: 12, bg: SUB_BG, h: 8 });
   // two side-by-side columns: first half on the left, second half on the right
   const { heads, cells } = seatingLayout(rows);
   const w = heads.length, half = Math.ceil(rows.length / 2);
@@ -99,7 +100,7 @@ export function attendancePdf(jsPDF, autoTable, items, { dateISO }) {
       const occ = inRoom(rows, room).filter((s) => !g.paper || s.Paper === g.paper).sort((a, b) => a['Seat No.'] - b['Seat No.']);
       if (!occ.length) continue;
       if (pages++) doc.addPage();
-      const y = band(M, `${room.building}  |  Room ${room.room}  |  ${dateLong(dateISO)}  |  ${g.labels.join(' & ')}  (${occ.length} students)`, { size: 12, bg: TITLE_BG, h: 9 });
+      const y = band(M, `${room.building}  |  Room ${room.room}  |  ${dateLong(meta.dateISO || dateISO)}  |  ${g.labels.join(' & ')}  (${occ.length} students)`, { size: 12, bg: TITLE_BG, h: 9 });
       autoTable(doc, {
         startY: y + 2, margin: { left: M, right: M }, theme: 'grid',
         head: [['Reg. No.', 'Student Name', 'Seat No.', ...g.labels.map((l) => `Signature (${l})`)]],

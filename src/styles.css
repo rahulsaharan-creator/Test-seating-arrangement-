@@ -956,3 +956,25 @@ input[type=text], input[type=number], input[type=date], input[type=time], select
 .pdf-ic { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: #e7f5ee; color: #02824F; font-size: 11px; font-weight: 700; }
 .pdf-tag { display: none; }
 @media (max-width: 600px) { .pdf-cards { grid-template-columns: repeat(2, 118px); } }
+
+/* Multi-day online test (12 Dec 2026) */
+.mdt-setup .q { margin-bottom: 16px; }
+.mdt-date { display: inline-flex; align-items: center; gap: 4px; }
+.mdt-date input, .mdt-spdate select { padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line, #d1d5db); font: inherit; background: var(--card); }
+.mdt-spdate { margin-top: 10px; max-width: 260px; }
+.mdt-batches { margin-top: 8px; }
+.mdt-grid-wrap { overflow-x: auto; margin: 12px 0; }
+.mdt-grid { border-collapse: collapse; width: 100%; font-size: 13px; }
+.mdt-grid th, .mdt-grid td { border: 1px solid var(--line, #e5e7eb); padding: 5px 6px; text-align: center; }
+.mdt-grid th { background: #e7f5ee; color: #02824F; font-weight: 700; }
+.mdt-grid th small, .mdt-grid td small { display: block; font-weight: 400; color: var(--muted); font-size: 11px; }
+.mdt-grid tbody tr:nth-child(even) td { background: #f3f4f6; }
+.mdt-grid td.lab { text-align: left; font-weight: 600; }
+.mdt-grid input { width: 70px; padding: 4px 6px; border-radius: 8px; border: 1px solid var(--line, #d1d5db); font: inherit; text-align: center; background: var(--card); }
+.mdt-grid td.closed input { background: #fee2e2; color: #b91c1c; font-weight: 700; }
+.mdt-grid tr.over td { color: #b45309; font-weight: 600; }
+.mdt-grid.sum { margin: 8px 0 4px; }
+.nav-inline { display: flex; gap: 8px; flex-wrap: wrap; }
+.mdt-hero { display: flex; flex-direction: column; gap: 4px; border-left: 5px solid #02824F; }
+.mdt-hero.bad { border-left-color: #b91c1c; }
+.mdt-hero b { font-size: 20px; }
