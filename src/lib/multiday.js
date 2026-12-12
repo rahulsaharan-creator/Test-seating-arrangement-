@@ -13,6 +13,8 @@
 // 5. Order: special batches, then batches with girls, then boys-only batches (first where girls cannot go).
 //    A batch stays whole in one lab on one date where it can; dates fill in order.
 // 6. Students left after the working systems are seated above them, up to the lab's limit (its total systems).
+//    With cfg.noOverflow (12 Dec 2026: no working systems, places at their capacity, like RPT) nobody goes above.
+//    Places: labs (mode 'Online') and classrooms (mode 'Offline'), in the order given: labs first.
 // 7. Anyone still left is not seated, with the reason. Splits and labs above working systems go to the report.
 import { isGirl, naturalCompare, orderSeats, roomKey } from './engine.js';
 
@@ -45,6 +47,7 @@ export const working = (systems, date, slot, lab) => {
  */
 export function allocateMdt(students, cfg) {
   const { dates, labs, girlsOk = {}, systems = {}, flags = {} } = cfg;
+  const lim = (lab, cap) => (cfg.noOverflow ? cap : Math.max(cap, labLimit(lab)));
   const two = Number(cfg.papers) === 2;
   const special = new Set(cfg.special || []);
   const spDate = cfg.specialDate && dates.includes(cfg.specialDate) ? cfg.specialDate : dates[0];
@@ -55,7 +58,7 @@ export function allocateMdt(students, cfg) {
   // ---- 1. special batches: one unit per lab on the special date
   const spUnits = labs.map((lab) => {
     const cap = two ? Math.min(ws(spDate, '0900', lab), ws(spDate, '1400', lab)) : ws(spDate, '0900', lab);
-    return { key: `S|${spDate}|${roomKey(lab)}`, date: spDate, lab, kind: 'special', slots: two ? ['0900', '1400'] : ['0900'], cap, limit: cap > 0 ? labLimit(lab) : 0, girls: labGirls(lab, girlsOk), list: [] };
+    return { key: `S|${spDate}|${roomKey(lab)}`, date: spDate, lab, kind: 'special', slots: two ? ['0900', '1400'] : ['0900'], cap, limit: cap > 0 ? lim(lab, cap) : 0, girls: labGirls(lab, girlsOk), list: [] };
   });
   const spStudents = students.filter((s) => special.has(s.Batch));
   const regular = students.filter((s) => !special.has(s.Batch));
@@ -70,7 +73,7 @@ export function allocateMdt(students, cfg) {
     // split: girls only into girls units; keep to as few units as possible, same date first
     let left = list.slice();
     const used = [];
-    for (const u of units.filter((x) => x.cap > 0).sort((a, b) => room(b) - room(a))) {
+    for (const u of units.filter((x) => x.cap > 0).sort((a, b) => (a.lab.mode === 'Offline') - (b.lab.mode === 'Offline') || room(b) - room(a))) { // labs before classrooms
       if (!left.length) break;
       const fits = left.filter((s) => u.girls || !isGirl(s));
       const n = Math.min(room(u), fits.length);
@@ -100,19 +103,22 @@ export function allocateMdt(students, cfg) {
         const w = p.slots.map((s) => ws(date, s, lab) - (s === '1400' ? sp : 0));
         const open = !blocked && p.slots.every((s) => ws(date, s, lab) > 0);
         const cap = open ? Math.max(0, Math.min(...w)) : 0;
-        units.push({ key: `${date}|${p.id}|${roomKey(lab)}`, date, lab, pair: p.id, slots: p.slots, cap, limit: open ? Math.max(cap, labLimit(lab) - sp) : 0, girls: g && p.girls, offset: p.id === 'A' ? sp : 0, list: [] });
+        units.push({ key: `${date}|${p.id}|${roomKey(lab)}`, date, lab, pair: p.id, slots: p.slots, cap, limit: open ? (cfg.noOverflow ? cap : Math.max(cap, labLimit(lab) - sp)) : 0, girls: g && p.girls, offset: p.id === 'A' ? sp : 0, list: [] });
       }
     } else {
       for (const s of MDT_SLOTS.filter((x) => !x.special)) {
         const blocked = s.id === '1000' && sp > 0;
         const cap = blocked ? 0 : ws(date, s.id, lab);
-        units.push({ key: `${date}|${s.id}|${roomKey(lab)}`, date, lab, slot: s.id, slots: [s.id], cap, limit: cap > 0 ? labLimit(lab) : 0, girls: g && s.id !== '1730', offset: 0, list: [] });
+        units.push({ key: `${date}|${s.id}|${roomKey(lab)}`, date, lab, slot: s.id, slots: [s.id], cap, limit: cap > 0 ? lim(lab, cap) : 0, girls: g && s.id !== '1730', offset: 0, list: [] });
       }
     }
   }
   // a batch stays in one lab on one date: its girls in the girls slots, its boys first in the slots girls cannot use
   // (pair B / 5:30 PM / LAB-2) of that lab and date, then the rest. Dates and labs fill in order.
-  const labDays = []; for (const date of dates) for (const lab of labs) labDays.push(units.filter((u) => u.date === date && u.lab === lab));
+  // labs first on every day, classrooms (offline) only after all the labs are full
+  const offl = (u) => (u.lab.mode === 'Offline' ? 1 : 0);
+  units.sort((a, b) => offl(a) - offl(b));
+  const labDays = []; for (const o of [0, 1]) for (const date of dates) for (const lab of labs) if ((lab.mode === 'Offline' ? 1 : 0) === o) labDays.push(units.filter((u) => u.date === date && u.lab === lab));
   const placeGroup = (batch, list, useLimit) => {
     const room = (u) => Math.max(0, (useLimit ? u.limit : u.cap) - u.list.length) * (u.cap > 0 ? 1 : 0);
     const girls = list.filter(isGirl), boys = list.filter((x) => !isGirl(x));
@@ -137,7 +143,7 @@ export function allocateMdt(students, cfg) {
     still.push(...placeGroup(b, list, true));
     labDays.splice(0, labDays.length, ...hold);
   }
-  for (const s of still) unseated.push({ ...s, Reason: isGirl(s) ? 'No girls seat left (girls: pair 6:00 AM + 2:00 PM, not LAB-2) on any date, even up to the lab limit' : 'No seat left on any date, even up to the lab limit' });
+  for (const s of still) unseated.push({ ...s, Reason: isGirl(s) ? 'No girls seat left (girls: 6:00 AM + 2:00 PM, not LAB-2) on any day' : 'No seat left on any day' });
 
   // ---- seats: same seat for both papers; specials take the first seats at 2:00 PM, so pair A starts after them
   const all = [...spUnits, ...units];
@@ -146,7 +152,7 @@ export function allocateMdt(students, cfg) {
     u.list = list;
     const times = u.slots.map((s) => L[s]);
     list.forEach((s, i) => assigned.push({
-      ...s, Mode: 'Online', Building: u.lab.building, 'Room No.': u.lab.room, 'Seat No.': (u.offset || 0) + i + 1,
+      ...s, Mode: u.lab.mode || 'Online', Building: u.lab.building, 'Room No.': u.lab.room, 'Seat No.': (u.offset || 0) + i + 1,
       Date: u.date, _date: u.date, _shifts: times, Paper_1_Time: times[0], Paper_2_Time: times[1] || '',
       Slot: u.kind === 'special' ? 'Special' : u.pair ? `Pair ${u.pair}` : times[0],
       Flag: flags[s.Roll_Number] || (special.has(s.Batch) ? 'Special batch' : ''),

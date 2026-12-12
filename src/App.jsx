@@ -192,12 +192,12 @@ function ConfirmHost() {
 // Mode of a batch in a test (from its papers), and of a group of batches: Online, Offline or Both
 export const batchModeOf = (p, b) => { const m = new Set((p.slots || []).filter((s) => s.batches.includes(b)).map((s) => (s.mode === 'Both' ? ((s.off || []).includes(b) ? 'Offline' : 'Online') : s.mode || 'Both'))); return m.size === 1 ? [...m][0] : 'Both'; };
 export const groupMode = (p, g) => { const m = new Set(g.batches.map((b) => batchModeOf(p, b))); return m.size === 1 ? [...m][0] : 'Both'; };
-const TILE_IC = { students: '⇪', test: '☑', special: '★', systems: '⚙', mode: '⇄', labs: '▣', rooms: '▦', smd: '#', result: '✓' };
+const TILE_IC = { students: '⇪', test: '☑', special: '★', systems: '⇄', mode: '⇄', labs: '▣', rooms: '▦', smd: '#', result: '✓' };
 const STEPS = [
   { id: 'students', label: 'Admission list' },
   { id: 'test', label: 'Test & papers' },
   { id: 'special', label: 'Monitoring & due fee' },
-  { id: 'systems', label: 'Working systems' },
+  { id: 'systems', label: 'Online / Offline' },
   { id: 'mode', label: 'Online / Offline' },
   { id: 'labs', label: 'Online seating' },
   { id: 'rooms', label: 'Offline seating' },
@@ -370,6 +370,14 @@ export default function App() {
   const setMdt = (patch) => setTest((t) => { const m = { ...MDT_NEW, ...(t.mdt || {}), ...patch }; return { ...t, mdt: m, date: m.start || '' }; });
   const mdtStudents = isMdt ? mdt.batches.flatMap((b) => studentsByBatch[b] || []) : [];
   const mdtOk = isMdt && mdtDates.length > 0 && mdtStudents.length > 0;
+  // where they sit, like RPT (operator, 12 Dec 2026): online = the labs ticked, offline = the rooms of the buildings
+  // ticked, both = labs first and the rest offline; each place at its capacity (lab seats can change for this test)
+  const mdtBlds = mdt.blds || settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b));
+  const mdtPlaces = !isMdt || !mdt.mode ? [] : [
+    ...(mdt.mode !== 'Offline' ? labsOn.filter((l) => !(mdt.labsOff || []).includes(roomKey(l))).map((l) => ({ ...l, base: Number(l.capacity), capacity: (mdt.cap || {})[roomKey(l)] ?? Number(l.capacity), mode: 'Online' })) : []),
+    ...(mdt.mode !== 'Online' ? settings.buildingOrder.filter((b) => mdtBlds.includes(b)).flatMap((b) => roomsOn.filter((r) => r.building === b)).map((r) => ({ ...r, mode: 'Offline' })) : []),
+  ];
+  const mdtReady = mdtOk && mdtPlaces.length > 0;
   const setupReady = (p) => (isMdt ? mdtOk : (test.kind || 'PRT') === 'RPT' ? !!(p.courses.length && p.rpt && p.rpt.phases.length) : !!(p.courses.length && p.slots.length && p.slots.every((s) => slotOk(s) && s.phases.length && s.batches.length)));
 
   // Special students: Monitoring and Due fee from the lists on step 1, Special batch from the Top ticks
@@ -736,16 +744,17 @@ export default function App() {
     return { online: count('Online'), offline: count('Offline'), left: r.unseated.filter(isGirl).length, inRoom, filled };
   }
   // Multi-day online test: one seating over every date (rules in lib/multiday.js); one result per date
-  const mdtCfg = () => ({ dates: mdtDates, papers: mdt.papers, labs: labsOn, girlsOk: settings.girlsOk, systems: mdt.systems, special: mdt.special.filter((b) => mdt.batches.includes(b)), specialDate: mdt.specialDate, seatOrder: settings.seatOrder, seatOrder2: settings.seatOrder2, flags });
+  const mdtCfg = () => ({ dates: mdtDates, papers: mdt.papers, labs: mdtPlaces, girlsOk: settings.girlsOk, systems: {}, noOverflow: true, special: mdt.special.filter((b) => mdt.batches.includes(b)), specialDate: mdt.specialDate, seatOrder: settings.seatOrder, seatOrder2: settings.seatOrder2, flags });
   // the plan for all days, shown on the Working systems step (like the RPT times list)
-  const mdtPreview = useMemo(() => (isMdt && step === 'systems' && mdtOk ? allocateMdt(mdtStudents, mdtCfg()) : null), // eslint-disable-line react-hooks/exhaustive-deps
-    [isMdt, step, mdtOk, JSON.stringify(test.mdt), mdtStudents.length, labsOn, settings.girlsOk, flags]);
+  const mdtPreview = useMemo(() => (isMdt && step === 'systems' && mdtReady ? allocateMdt(mdtStudents, mdtCfg()) : null), // eslint-disable-line react-hooks/exhaustive-deps
+    [isMdt, step, mdtOk, JSON.stringify(test.mdt), mdtStudents.length, labsOn, roomsOn, settings.girlsOk, flags]);
   function runMdt(to = 'smd') {
-    if (!mdtOk) { setResults(null); setStep('test'); return; } // setup not finished (or saved by the earlier version)
+    if (!mdtOk) { setResults(null); setStep('test'); return; }
+    if (!mdtReady) { setResults(null); setStep('systems'); return; } // setup not finished (or saved by the earlier version)
     const res = allocateMdt(mdtStudents, mdtCfg());
     const out = mdtDates.map((d, i) => {
       const assigned = res.assigned.filter((x) => x.Date === d), unseated = i === 0 ? res.unseated : [];
-      const usedRooms = labsOn.filter((l) => assigned.some((x) => x['Room No.'] === l.room && x.Building === l.building)).map((l) => ({ ...l, kind: 'Online', used: assigned.filter((x) => x['Room No.'] === l.room && x.Building === l.building).length }));
+      const usedRooms = mdtPlaces.filter((l) => assigned.some((x) => x['Room No.'] === l.room && x.Building === l.building)).map((l) => ({ ...l, kind: l.mode, used: assigned.filter((x) => x['Room No.'] === l.room && x.Building === l.building).length }));
       return { paper: { id: `mdt-${d}`, name: fmtDateDMY(d) }, kind: 'Online', index: i, mdt: { date: d }, result: { assigned, unseated, usedRooms, warnings: [] },
         batches: [...new Set(assigned.concat(unseated).map((x) => x.Batch))].map((b) => batchMap[b]).filter(Boolean) };
     }).filter((x) => x.result.assigned.length || x.result.unseated.length);
@@ -834,7 +843,7 @@ export default function App() {
       if (isMdt) {
         const items = codedItems();
         const codes = [...new Set(items.flatMap((x) => x.result.assigned.map((st) => st.CB)).filter(Boolean))];
-        const wb = buildWorkbookMdt(ExcelJS, { rows: items.flatMap((x) => x.result.assigned), unseated: items.flatMap((x) => x.result.unseated), report: mdtReport, dates: mdtDates, papers: mdt.papers, title: dayTitle(), labs: labsOn,
+        const wb = buildWorkbookMdt(ExcelJS, { rows: items.flatMap((x) => x.result.assigned), unseated: items.flatMap((x) => x.result.unseated), report: mdtReport, dates: mdtDates, papers: mdt.papers, title: dayTitle(), labs: mdtPlaces,
           batchesLabel: codes.length ? codes.join(', ') : [...new Set(mdt.batches.map((b) => b.slice(0, 2)))].join(', ') });
         saveBlob(new Blob([await wb.xlsx.writeBuffer()], { type: XLSX }), `${dayTitle().replace(/[^\w]+/g, '_')}_${fmtDateDMY(mdtDates[0])}_to_${fmtDateDMY(mdtDates[mdtDates.length - 1])}.xlsx`);
         setBusy(''); return;
@@ -856,7 +865,7 @@ export default function App() {
       const day = rows.filter((x) => x._date === d && x[key]);
       for (const t of [...new Set(day.map((x) => x[key]))].sort((a, b) => startOf[a].localeCompare(startOf[b]))) {
         const at = day.filter((x) => x[key] === t);
-        items.push({ result: { assigned: at, usedRooms: labsOn.filter((l) => at.some((x) => x['Room No.'] === l.room && x.Building === l.building)).map((l) => ({ building: l.building, room: l.room })) },
+        items.push({ result: { assigned: at, usedRooms: mdtPlaces.filter((l) => at.some((x) => x['Room No.'] === l.room && x.Building === l.building)).map((l) => ({ building: l.building, room: l.room })) },
           meta: { dateISO: d, slots: [{ start: startOf[t] }] } });
       }
     }
@@ -1040,8 +1049,8 @@ export default function App() {
         )}
 
         {step === 'systems' && isMdt && (
-          <MdtSystems mdt={mdt} setMdt={setMdt} dates={mdtDates} labs={labsOn} girlsOk={settings.girlsOk} students={mdtStudents} plan={mdtPreview}
-            back={() => setStep('special')} next={() => runMdt('smd')} />
+          <MdtSystems mdt={mdt} setMdt={setMdt} dates={mdtDates} labs={labsOn} rooms={roomsOn} blds={mdtBlds} order={settings.buildingOrder} places={mdtPlaces} girlsOk={settings.girlsOk} students={mdtStudents} plan={mdtPreview}
+            back={() => setStep('special')} next={() => runMdt('smd')} ready={mdtReady} />
         )}
 
         {step === 'smd' && results && (
@@ -2753,61 +2762,62 @@ function MdtSetup({ mdt, setMdt, batches, courses, phases, noCourse }) {
   );
 }
 
-// Step 4: working systems per date, slot and lab (empty = lab capacity, 0 = closed)
-function MdtSystems({ mdt, setMdt, dates, labs, girlsOk, students, plan, back, next }) {
-  const [day, setDay] = useState(dates[0] || '');
-  const d = dates.includes(day) ? day : dates[0];
+// Step 4: online or offline, like RPT: labs ticked on or off (seats can change for this test), buildings for offline
+function MdtSystems({ mdt, setMdt, dates, labs, rooms, blds, order, places, girlsOk, students, plan, ready, back, next }) {
   const two = Number(mdt.papers) === 2;
-  const spDate = mdt.special.length ? (dates.includes(mdt.specialDate) ? mdt.specialDate : dates[0]) : null;
-  const slots = MDT_SLOTS.filter((s) => !s.special || d === spDate);
-  const key = (slot, lab) => `${d}|${slot}|${roomKey(lab)}`;
-  const set = (slot, lab, v) => { const sys = { ...mdt.systems }; if (v === '') delete sys[key(slot, lab)]; else sys[key(slot, lab)] = Math.max(0, Number(v) || 0); setMdt({ systems: sys }); };
-  const copyAll = () => { const sys = { ...mdt.systems }; for (const o of dates) if (o !== d) for (const s of MDT_SLOTS) for (const l of labs) { const v = mdt.systems[key(s.id, l)]; const k = `${o}|${s.id}|${roomKey(l)}`; if (v === undefined) delete sys[k]; else sys[k] = v; } setMdt({ systems: sys }); };
-  const reset = () => { const sys = {}; for (const [k, v] of Object.entries(mdt.systems)) if (!k.startsWith(`${d}|`)) sys[k] = v; setMdt({ systems: sys }); };
-  // seats over all dates at working systems (special seats left out), and seats where girls may sit
-  const seats = dates.reduce((a, o) => { for (const l of labs) {
-    const w = (s) => working(mdt.systems, o, s, l), g = labGirls(l, girlsOk);
-    if (two) for (const p of MDT_PAIRS) { const c = p.slots.every((s) => w(s) > 0) ? Math.min(...p.slots.map(w)) : 0; a.all += c; if (g && p.girls) a.girls += c; }
-    else for (const s of MDT_SLOTS.filter((x) => !x.special)) { a.all += w(s.id); if (g && s.id !== '1730') a.girls += w(s.id); }
-  } return a; }, { all: 0, girls: 0 });
+  const off = mdt.labsOff || [], cap = mdt.cap || {};
+  const togLab = (k) => setMdt({ labsOff: off.includes(k) ? off.filter((x) => x !== k) : [...off, k] });
+  const setCap = (l, v) => { const c = { ...cap }; if (v === '' || Number(v) === Number(l.capacity)) delete c[roomKey(l)]; else c[roomKey(l)] = Math.max(0, Number(v) || 0); setMdt({ cap: c }); };
+  const allB = order.filter((b) => rooms.some((r) => r.building === b));
+  const togB = (b) => setMdt({ blds: blds.includes(b) ? blds.filter((x) => x !== b) : [...blds, b] });
+  const labSeats = places.filter((x) => x.mode === 'Online').reduce((a, x) => a + Number(x.capacity), 0);
+  const roomSeats = places.filter((x) => x.mode === 'Offline').reduce((a, x) => a + Number(x.capacity), 0);
+  const girlSeats = places.filter((x) => labGirls(x, girlsOk)).reduce((a, x) => a + Number(x.capacity), 0);
+  const perDay = two ? 2 : 4; // times a day: 2 pairs of shifts, or 4 single times
+  const seats = (labSeats + roomSeats) * perDay * dates.length;
+  const gSeats = girlSeats * (two ? 1 : 3) * dates.length; // girls: pair 6:00 AM + 2:00 PM, or 6, 10 and 2 o'clock
   const nGirls = students.filter(isGirl).length;
   return (
     <section>
-      <div className="card">
-        <b className="q-l">Working systems per date, slot and lab</b>
-        <p className="small muted">Each box starts at the lab's capacity. Type the systems that work, or 0 to close that slot: nobody is seated there. If there are more students than working systems, labs go above them up to their total systems (the limit).</p>
-        <div className="seg" role="group" aria-label="Date">{dates.map((o) => <button key={o} className={o === d ? 'on' : ''} onClick={() => setDay(o)}>{dShort(o)}</button>)}</div>
-        <div className="mdt-grid-wrap">
-          <table className="mdt-grid">
-            <thead><tr><th>Lab</th>{slots.map((s) => <th key={s.id}>{s.label}{s.special ? <small>special</small> : null}</th>)}<th>Limit</th><th>Girls</th></tr></thead>
-            <tbody>
-              {labs.map((l) => (
-                <tr key={roomKey(l)}>
-                  <td className="lab">{l.room}<small>{l.building}</small></td>
-                  {slots.map((s) => { const v = mdt.systems[key(s.id, l)]; return (
-                    <td key={s.id} className={v === 0 ? 'closed' : ''}><input type="number" min="0" value={v ?? ''} placeholder={String(l.capacity)} onChange={(e) => set(s.id, l, e.target.value)} aria-label={`${l.room} ${s.label} working systems`} /></td>
-                  ); })}
-                  <td className="muted">{labLimit(l)}</td>
-                  <td>{labGirls(l, girlsOk) ? 'Yes' : 'No'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="papers"><div className="card paper">
+        <div className="paper-top"><span className="slot-n">1</span><b className="grow">Multi-day test</b><span className="muted small">{dates.length ? `${fmtDateDMY(dates[0])} to ${fmtDateDMY(dates[dates.length - 1])} · ${pl(dates.length, 'day')}` : ''}</span></div>
+        <div className="q">
+          <b className="q-l">1. Online or offline?</b>
+          <div className="seg" role="group" aria-label="Online or offline">
+            {[['Online', 'Online'], ['Offline', 'Offline'], ['Both', 'Both (labs first, the rest offline)']].map(([m, t]) => <button key={m} className={mdt.mode === m ? 'on' : ''} onClick={() => setMdt({ mode: m })}>{t}</button>)}
+          </div>
         </div>
-        <div className="nav-inline">
-          {dates.length > 1 && <button type="button" className="btn sm ghost" onClick={copyAll}>Copy {dShort(d)} to every date</button>}
-          <button type="button" className="btn sm ghost" onClick={reset}>Reset {dShort(d)} to capacity</button>
-        </div>
-      </div>
-      <div className={`alert ${seats.all >= students.length && seats.girls >= nGirls ? 'info' : 'warn'}`}>
-        <span>
-          <b>{pl(students.length, 'student')}</b> ({pl(nGirls, 'girl')}) · <b>{seats.all.toLocaleString('en-IN')}</b> {two ? 'seat pairs' : 'seats'} at working systems over {pl(dates.length, 'date')}, <b>{seats.girls.toLocaleString('en-IN')}</b> where girls may sit.
-          {seats.all < students.length ? ` ${students.length - seats.all} students will go above working systems or not get a seat.` : ''}
-          {seats.girls < nGirls ? ` Too few girls seats: ${nGirls - seats.girls} girls may not get a seat.` : ''}
-        </span>
-      </div>
+        {mdt.mode && mdt.mode !== 'Offline' && (
+          <div className="q">
+            <b className="q-l">2. Labs</b>
+            <p className="muted small"><b>{labSeats} lab seats</b> at one time in {pl(places.filter((x) => x.mode === 'Online').length, 'lab')} · <button className="link" onClick={() => setMdt({ labsOff: [] })}>Select all labs</button> · <button className="link" onClick={() => setMdt({ labsOff: labs.map(roomKey) })}>Clear</button></p>
+            <div className="lab-list">
+              {labs.map((l) => { const k = roomKey(l), on = !off.includes(k), v = cap[k] ?? l.capacity; return (
+                <label key={k} className={`lab-row ${on ? 'on' : ''}`}>
+                  <input type="checkbox" checked={on} onChange={() => togLab(k)} />
+                  <span className="lab-name">{l.building} · {l.room}{!labGirls(l, girlsOk) ? <small className="muted"> · no girls</small> : null}</span>
+                  <input className="cap sm" type="number" min="0" value={v} disabled={!on} onChange={(e) => setCap(l, e.target.value)} aria-label={`Seats in ${l.room}`} />
+                  {Number(v) !== Number(l.capacity) && <span className="muted small">normally {l.capacity}</span>}
+                </label>
+              ); })}
+            </div>
+          </div>
+        )}
+        {mdt.mode && mdt.mode !== 'Online' && (
+          <div className="q">
+            <b className="q-l">{mdt.mode === 'Both' ? 3 : 2}. Buildings for offline</b>
+            <p className="muted small"><b>{roomSeats} room seats</b> at one time{mdt.mode === 'Both' ? ', used after the labs are full' : ''} · capacities from the room list (step 1) · <button className="link" onClick={() => setMdt({ blds: allB })}>Select all</button> · <button className="link" onClick={() => setMdt({ blds: [] })}>Clear</button></p>
+            <div className="chips">{allB.map((b) => <button key={b} type="button" className={`chip-btn ${blds.includes(b) ? 'on' : ''}`} onClick={() => togB(b)}>{b} <small>{rooms.filter((r) => r.building === b).reduce((a, r) => a + Number(r.capacity), 0)}{girlsOk[b] === false ? ' · no girls' : ''}</small></button>)}</div>
+          </div>
+        )}
+        {mdt.mode && (
+          <p className="rpt-batches"><b>{pl(students.length, 'student')}</b> ({pl(nGirls, 'girl')}) · <b>{seats.toLocaleString('en-IN')}</b> {two ? 'seats (2 shifts, same seat)' : 'seats'} over {pl(dates.length, 'day')} · {gSeats.toLocaleString('en-IN')} where girls may sit
+            {seats < students.length ? <span className="bad"> · {students.length - seats} short: add a day, labs or buildings</span> : null}
+            {gSeats < nGirls ? <span className="bad"> · too few girls seats</span> : null}</p>
+        )}
+      </div></div>
       {plan && <MdtPlan plan={plan} dates={dates} />}
-      <Nav back={back} next={next} nextLabel="Make seating" />
+      <Nav back={back} next={next} nextOk={ready} nextLabel="Make seating" hint={!mdt.mode ? 'Choose online or offline' : ready ? '' : 'Pick at least one lab or building'} />
     </section>
   );
 }
@@ -2817,7 +2827,7 @@ function MdtPlan({ plan, dates }) {
   const clockOf = (t) => { const m = /(\d+):(\d+)\s*(AM|PM)/.exec(t); return m ? ((Number(m[1]) % 12) + (m[3] === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : 0; };
   return (
     <div className="card paper mdt-plan">
-      <div className="paper-top"><b className="grow">Plan for all days</b><span className="muted small">{pl(plan.assigned.length, 'student')} seated{plan.unseated.length ? ` · ${plan.unseated.length} without a seat` : ''} · {pl(plan.report.over.length, 'lab slot')} above working systems</span></div>
+      <div className="paper-top"><b className="grow">Plan for all days</b><span className="muted small">{pl(plan.assigned.length, 'student')} seated{plan.unseated.length ? ` · ${plan.unseated.length} without a seat` : ''}</span></div>
       <table className="mdt-grid sum mdt-days-sum">
         <thead><tr><th>Day</th><th>Date</th><th>Students</th><th>Girls</th><th>Batches</th></tr></thead>
         <tbody>{dates.map((d, k) => { const day = plan.assigned.filter((x) => x.Date === d); return (
@@ -2835,21 +2845,20 @@ function MdtPlan({ plan, dates }) {
               const [sp, label] = t.split('|');
               const at = day.filter((x) => (x.Slot === 'Special' ? 'S' : '') === sp && x._shifts.join(' + ') === label);
               const work = plan.report.totals.filter((u) => u.date === d && u.slots === label && (u.kind === 'Special') === !!sp && (!sp || u.seated > 0)).reduce((a, u) => a + u.working, 0);
-              const labs = [...new Set(at.map((x) => x['Room No.']))];
+              const nm = (x) => (x.Mode === 'Offline' ? `${x.Building} ${x['Room No.']}` : x['Room No.']); const labs = [...new Set(at.map(nm))];
               const byB = [...new Set(at.map((x) => x.Batch))].sort(naturalCompare);
               const g = at.filter(isGirl).length;
               return (
                 <div className="rpt-time" key={t}>
-                  <p className="rpt-batches"><b>{label}{sp ? ' · special batches' : ''}</b> · <b>{pl(at.length, 'student')}</b> of {work} working systems · {labs.map((l) => `${l} (${at.filter((x) => x['Room No.'] === l).length})`).join(', ')} · {g ? `${g} girls` : 'no girls'}</p>
+                  <p className="rpt-batches"><b>{label}{sp ? ' · special batches' : ''}</b> · <b>{pl(at.length, 'student')}</b> of {work} seats · {labs.map((l) => `${l} (${at.filter((x) => nm(x) === l).length})`).join(', ')} · {g ? `${g} girls` : 'no girls'}</p>
                   <div className="chips">{byB.map((b) => <span key={b} className="chip-btn">{sp ? '★ ' : ''}{b} <small>{at.filter((x) => x.Batch === b).length}</small></span>)}</div>
-                  {at.length > work && <p className="small bad">{at.length - work} above working systems (up to the lab limit).</p>}
                 </div>
               );
             })}
           </div>
         );
       })}
-      {plan.unseated.length > 0 && <p className="small bad">{pl(plan.unseated.length, 'student')} without a seat: {plan.unseated.slice(0, 6).map((x) => `${x.Roll_Number} (${x.Batch})`).join(', ')}{plan.unseated.length > 6 ? ' …' : ''}. Add working systems, open a closed slot or add a day.</p>}
+      {plan.unseated.length > 0 && <p className="small bad">{pl(plan.unseated.length, 'student')} without a seat: {plan.unseated.slice(0, 6).map((x) => `${x.Roll_Number} (${x.Batch})`).join(', ')}{plan.unseated.length > 6 ? ' …' : ''}. Add a day, labs or buildings.</p>}
     </div>
   );
 }
@@ -2877,7 +2886,7 @@ function MdtResult({ results, report, dates, papers, download, downloadBoard, ha
     <section>
       <div className={`card mdt-hero ${notSeated.length ? 'bad' : 'good'}`}>
         <b>{notSeated.length ? `${pl(all.length, 'student')} seated, ${notSeated.length} without a seat` : `All ${all.length.toLocaleString('en-IN')} students have a seat`}</b>
-        <span className="muted">over {pl(dates.length, 'date')} · {Number(papers) === 2 ? '2 papers, same seat' : '1 paper'} · {pl(rep.over.length, 'lab slot')} above working systems · {pl(rep.splits.length, 'batch split')}</span>
+        <span className="muted">over {pl(dates.length, 'date')} · {Number(papers) === 2 ? '2 papers, same seat' : '1 paper'} · {pl(rep.splits.length, 'batch split')}</span>
       </div>
       <div className="ractions">
         <button className="btn cta xl" onClick={download} title="Student list, seating, attendance per paper, SMD and allocation report in one Excel file">{Ico.down}Download seating sheet</button>
@@ -2898,7 +2907,7 @@ function MdtResult({ results, report, dates, papers, download, downloadBoard, ha
           <details key={d} className="fold" open={d === dates[0]}>
             <summary>{fmtDateDMY(d)} <span className="muted">· {pl(seated, 'student')}</span></summary>
             <table className="mdt-grid sum">
-              <thead><tr><th>Time</th><th>Lab</th><th>Seated / working</th><th>Girls</th></tr></thead>
+              <thead><tr><th>Time</th><th>Room / lab</th><th>Seated / seats</th><th>Girls</th></tr></thead>
               <tbody>{rows.filter((t) => t.seated).map((t, i) => (
                 <tr key={i} className={t.seated > t.working ? 'over' : ''}><td>{t.slots}{t.kind === 'Special' ? ' · special' : ''}</td><td>{t.lab} <small className="muted">{t.building}</small></td><td>{t.seated} / {t.working}{t.seated > t.working ? ` (+${t.seated - t.working})` : ''}</td><td>{t.girls ? 'Yes' : 'No'}</td></tr>
               ))}</tbody>

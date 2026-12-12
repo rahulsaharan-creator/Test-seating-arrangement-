@@ -7,6 +7,7 @@ const flat = { horizontal: 'center', vertical: 'middle' };
 const left = { horizontal: 'left', vertical: 'middle' };
 const dLong = (iso) => { const [, m, d] = iso.split('-').map(Number); return `${d} ${MONTHS[m - 1]}`; };
 const clock = (t) => { const m = /(\d+):(\d+)\s*(AM|PM)/i.exec(t || ''); return m ? ((Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : 0; };
+const modeOf = (rs) => { const on = rs.some((x) => x.Mode === 'Online'), off = rs.some((x) => x.Mode !== 'Online'); return on && off ? 'Online+Offline Test' : on ? 'Online Test' : 'Offline Test'; };
 const byRoll = (a, b) => naturalCompare(String(a.Roll_Number), String(b.Roll_Number));
 const byLab = (labs) => (a, b) => labs.findIndex((l) => l.room === a) - labs.findIndex((l) => l.room === b);
 
@@ -29,10 +30,10 @@ export function buildWorkbookMdt(ExcelJS, d) {
   // ---- Student_list
   {
     const ws = wb.addWorksheet('Student_list');
-    const heads = ['Roll_Number', 'Student_Name', 'Gender', 'Course', 'Batch', 'Date', 'Paper 1 time', ...(two ? ['Paper 2 time'] : []), 'Building', 'Lab', 'Seat No.', 'Paper code', 'Flag'];
+    const heads = ['Roll_Number', 'Student_Name', 'Gender', 'Course', 'Batch', 'Date', 'Paper 1 time', ...(two ? ['Paper 2 time'] : []), 'Building', 'Room / lab', 'Seat No.', 'Mode', 'Paper code', 'Flag'];
     headRow(ws, 1, heads);
-    rows.forEach((s, i) => dataRow(ws, i + 2, [asNum(s.Roll_Number), s.Student_Name, s.Gender, s.Course, s.Batch, fmtDateDMY(s._date), s.Paper_1_Time, ...(two ? [s.Paper_2_Time] : []), s.Building, s['Room No.'], s['Seat No.'], s.CB || '', s.Flag || ''], { 1: left }));
-    ws.columns.forEach((c, i) => { c.width = [12, 28, 9, 12, 9, 12, 12, 12, 10, 12, 9, 12, 12][i] || 12; });
+    rows.forEach((s, i) => dataRow(ws, i + 2, [asNum(s.Roll_Number), s.Student_Name, s.Gender, s.Course, s.Batch, fmtDateDMY(s._date), s.Paper_1_Time, ...(two ? [s.Paper_2_Time] : []), s.Building, s['Room No.'], s['Seat No.'], s.Mode, s.CB || '', s.Flag || ''], { 1: left }));
+    ws.columns.forEach((c, i) => { c.width = [12, 28, 9, 12, 9, 12, 12, 12, 10, 12, 9, 9, 12, 12][i] || 12; });
     ws.views = [{ state: 'frozen', ySplit: 1 }];
   }
 
@@ -43,7 +44,7 @@ export function buildWorkbookMdt(ExcelJS, d) {
     const w = heads.length, last = w * 2 + 1;
     let r = 1;
     titleRow(ws, r, d.title, last, { bold: true, size: 14, color: C.navy, bg: C.titleFill, border: med }); ws.getRow(r++).height = 24;
-    titleRow(ws, r, 'Mode: Online Test (multi-day)', last, { bold: true, size: 12, color: C.navy, bg: C.subFill, border: med }); ws.getRow(r++).height = 23.85;
+    titleRow(ws, r, `Mode: ${modeOf(rows)} (multi-day)`, last, { bold: true, size: 12, color: C.navy, bg: C.subFill, border: med }); ws.getRow(r++).height = 23.85;
     titleRow(ws, r, `Batch: ${d.batchesLabel}`, last, { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: med }); ws.getRow(r++).height = 23.85;
     titleRow(ws, r, `Dates:- ${d.dates.map(fmtDateDMY).join(', ')}`, last, { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: med, align: left }); ws.getRow(r++).height = 23.85;
     heads.forEach((h, k) => [k + 1, k + w + 2].forEach((col) => { const c = ws.getCell(r, col); c.value = h; style(c, { bold: true, size: 11, color: C.green, bg: C.headFill, border: med }); }));
@@ -93,7 +94,7 @@ export function buildWorkbookMdt(ExcelJS, d) {
       const day = rows.filter((s) => s._date === date);
       if (!day.length) continue;
       titleRow(ws, r++, `${dLong(date)}`, ncol, { bold: true, size: 12, color: C.navy, bg: C.titleFill });
-      headRow(ws, r++, ['Lab', 'Building', 'Time', ...codes, 'Total']);
+      headRow(ws, r++, ['Room / lab', 'Building', 'Time', ...codes, 'Total']);
       const groups = [...new Set(day.map((s) => `${s['Room No.']}|${s._shifts.join(' + ')}`))].sort((a, b) => labOrder(a.split('|')[0], b.split('|')[0]) || clock(a.split('|')[1]) - clock(b.split('|')[1]));
       const dt = codes.map(() => 0);
       for (const g of groups) {
@@ -119,19 +120,21 @@ export function buildWorkbookMdt(ExcelJS, d) {
     const band = (text) => { titleRow(ws, r, text, 8, { bold: true, size: 12, color: C.navy, bg: C.titleFill, border: med, align: left }); ws.getRow(r++).height = 21.75; };
     titleRow(ws, r, `${d.title} · Allocation report`, 8, { bold: true, size: 14, color: C.navy, bg: C.titleFill, border: med }); ws.getRow(r++).height = 24; r++;
     band('Summary');
-    for (const [k, v] of [['Students in the test', rows.length + d.unseated.length], ['Seated', rows.length], ['Not seated', d.unseated.length], ['Lab slots above working systems', rep.over.length], ['Batches split over labs or dates', rep.splits.length]]) dataRow(ws, r++, [k, v], { 0: left });
+    for (const [k, v] of [['Students in the test', rows.length + d.unseated.length], ['Seated', rows.length], ['Not seated', d.unseated.length], ...(rep.over.length ? [['Lab slots above working systems', rep.over.length]] : []), ['Batches split over labs or dates', rep.splits.length]]) dataRow(ws, r++, [k, v], { 0: left });
     r++;
     band(`Not seated (${d.unseated.length})`);
     if (d.unseated.length) { headRow(ws, r++, ['Roll_Number', 'Student_Name', 'Gender', 'Batch', 'Reason']); for (const s of d.unseated.slice().sort(byRoll)) dataRow(ws, r++, [asNum(s.Roll_Number), s.Student_Name, s.Gender, s.Batch, s.Reason], { 1: left, 4: left }); } else dataRow(ws, r++, ['Every student has a seat.'], { 0: left });
     r++;
-    band(`Labs above working systems (${rep.over.length})`);
+    if (rep.over.length) {
+      band(`Labs above working systems (${rep.over.length})`);
     if (rep.over.length) { headRow(ws, r++, ['Date', 'Time', 'Building', 'Lab', 'Working systems', 'Seated', 'Over by', 'Limit']); for (const o of rep.over) dataRow(ws, r++, [fmtDateDMY(o.date), o.slots, o.building, roomVal(o.lab), o.working, o.seated, o.over, o.limit]); } else dataRow(ws, r++, ['No lab above its working systems.'], { 0: left });
     r++;
+    }
     band(`Rule breaks (${rep.splits.length})`);
     if (rep.splits.length) for (const t of rep.splits) dataRow(ws, r++, [t], { 0: left }); else dataRow(ws, r++, ['None: every batch is in one lab on one date.'], { 0: left });
     r++;
-    band('Seats per date, time and lab');
-    headRow(ws, r++, ['Date', 'Time', 'Type', 'Building', 'Lab', 'Working systems', 'Seated', 'Girls allowed']);
+    band('Seats per date, time and room');
+    headRow(ws, r++, ['Date', 'Time', 'Type', 'Building', 'Room / lab', 'Seats', 'Seated', 'Girls allowed']);
     for (const t of rep.totals) dataRow(ws, r++, [fmtDateDMY(t.date), t.slots, t.kind, t.building, roomVal(t.lab), t.working, t.seated, t.girls ? 'Yes' : 'No']);
     [14, 20, 10, 10, 12, 15, 9, 13].forEach((x, i) => { ws.getColumn(i + 1).width = x; });
   }

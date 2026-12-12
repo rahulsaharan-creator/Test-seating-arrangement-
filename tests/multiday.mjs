@@ -35,6 +35,11 @@ assert.ok(one.assigned.every((s) => s._shifts.length === 1) && !one.assigned.som
 const tight = allocateMdt(students, { ...cfg, labs: labs.slice(0, 1), dates: ['2026-12-15'], systems: Object.fromEntries(labs.flatMap((l) => ['0600', '1000', '1400', '1730', '0900'].map((s) => [`2026-12-15|${s}|${l.building}|${l.room}`, 40]))) });
 assert.ok(tight.report.over.length > 0 && tight.report.over.every((o) => o.seated <= o.limit), 'above working systems, never above the limit');
 assert.ok(tight.unseated.length > 0 && tight.unseated.every((s) => s.Reason), 'the rest are listed with the reason');
+// like RPT: places at capacity (no going above), labs first then classrooms (offline)
+const rooms = [{ building: 'GP', room: '1', capacity: 40, mode: 'Offline' }, { building: 'GP', room: '2', capacity: 40, mode: 'Offline' }];
+const both = allocateMdt(students, { dates: ['2026-12-15'], papers: 2, labs: [{ ...labs[0], mode: 'Online' }, ...rooms], noOverflow: true });
+assert.ok(both.report.over.length === 0 && both.assigned.some((s) => s.Mode === 'Offline') && both.assigned.some((s) => s.Mode === 'Online'), 'online and offline places, never above capacity');
+assert.ok(both.unseated.length > 0, 'too few seats: the rest listed');
 const wb = buildWorkbookMdt(ExcelJS, { rows: r.assigned, unseated: r.unseated, report: r.report, dates, papers: 2, title: 'Demo', batchesLabel: 'AE, BH', labs });
 assert.deepEqual(wb.worksheets.map((w) => w.name), ['Student_list', 'Seating Arrangement', 'Attendance_Paper1', 'Attendance_Paper2', 'SMD', 'Allocation_Report']);
 console.log('multiday: all checks passed');
