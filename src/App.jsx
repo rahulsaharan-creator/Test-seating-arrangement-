@@ -2507,7 +2507,25 @@ function SmdCodes({ batches, codes, setCodes }) {
 function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoard, boardData = [], back, dateISO }) {
   const [menu, setMenu] = useState(false);
   const [board, setBoard] = useState(false);
+  // PDF cards and the More menu close on a click anywhere outside them
+  const boardRef = useRef(null), menuRef = useRef(null);
+  useEffect(() => {
+    if (!board && !menu) return undefined;
+    const off = (e) => {
+      if (board && boardRef.current && !boardRef.current.contains(e.target)) setBoard(false);
+      if (menu && menuRef.current && !menuRef.current.contains(e.target)) setMenu(false);
+    };
+    const esc = (e) => { if (e.key === 'Escape') { setBoard(false); setMenu(false); } };
+    document.addEventListener('mousedown', off); document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', off); document.removeEventListener('keydown', esc); };
+  }, [board, menu]);
   const hasDue = boardData.some((p) => p.rows.some((st) => st.Flag === 'Due fee'));
+  const pdfCards = [
+    { id: 'board', ic: '📋', t: 'Notice board', s: 'Without due fee students · monitoring students included' },
+    ...(hasDue ? [{ id: 'boardDue', ic: '📋', t: 'Notice board', s: 'With due fee students · everyone' }] : []),
+    { id: 'attendance', ic: '✍', t: 'Attendance sheet', s: 'One PDF · every room on its own page' },
+    { id: 'smd', ic: '#', t: 'SMD sheet', s: 'One PDF · students per room by paper code' },
+  ];
   const [look, setLook] = useState('cards');
   const n = (v) => Number(v || 0).toLocaleString('en-IN');
   const all = results.flatMap((x) => x.result.assigned), unseated = results.flatMap((x) => x.result.unseated);
@@ -2538,21 +2556,22 @@ function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoar
       {!ok && <div className="alert bad"><span>They are in the Not_Seated sheet with the reason. Add a building or room and prepare again.</span><button className="btn sm" onClick={back}>Add rooms</button></div>}
       <div className="ractions">
         <button className="btn cta xl" onClick={download} disabled={!files} title="Seating plan, student list, attendance, SMD and master list in one Excel file">{Ico.down}Download seating sheet</button>
-        <div className="menu">
+        <div className="menu pdfmenu" ref={boardRef}>
           <button className="btn secondary" onClick={() => setBoard(!board)} aria-expanded={board}>PDF ▾</button>
           {board && (
-            <div className="menu-list">
-              <button onClick={() => { setBoard(false); downloadBoard('board'); }}>Notice board · without due fee students<small>Everyone else, monitoring students included</small></button>
-              {hasDue && <button onClick={() => { setBoard(false); downloadBoard('boardDue'); }}>Notice board · with due fee students<small>Everyone, due fee students included</small></button>}
-              <button onClick={() => { setBoard(false); downloadBoard('attendance'); }}>Attendance sheet<small>One PDF, every room on its own page</small></button>
-              <button onClick={() => { setBoard(false); downloadBoard('smd'); }}>SMD sheet<small>One PDF, students per room by paper code</small></button>
+            <div className="pdf-cards" role="menu">
+              {pdfCards.map((c) => (
+                <button key={c.id} role="menuitem" className="pdf-card" onClick={() => { setBoard(false); downloadBoard(c.id); }}>
+                  <span className="pdf-ic" aria-hidden="true">{c.ic}</span><b>{c.t}</b><small>{c.s}</small><span className="pdf-tag">PDF ↓</span>
+                </button>
+              ))}
             </div>
           )}
         </div>
-        <div className="menu">
+        <div className="menu" ref={menuRef}>
           <button className="btn ghost" onClick={() => setMenu(!menu)} aria-expanded={menu}>More ▾</button>
           {menu && (
-            <div className="menu-list" onMouseLeave={() => setMenu(false)}>
+            <div className="menu-list">
               <button onClick={() => { setMenu(false); reshuffle(); }}>Reshuffle seats<small>Every student gets a new seat</small></button>
               <button onClick={() => { setMenu(false); back(); }}>Change rooms<small>Buildings, rooms, capacity</small></button>
               <button onClick={() => { setMenu(false); window.print(); }}>Print this page</button>

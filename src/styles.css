@@ -944,3 +944,14 @@ input[type=text], input[type=number], input[type=date], input[type=time], select
 
 .special-count { display: flex; gap: 18px; align-items: baseline; flex-wrap: wrap; margin-top: 8px; }
 .special-count b { font-size: 22px; color: #02824F; margin-right: 4px; }
+
+/* PDF downloads as cards (12 Dec 2026) */
+.ractions { position: relative; }
+.menu.pdfmenu { position: static; }
+.pdf-cards { position: absolute; top: calc(100% + 8px); left: 0; z-index: 8; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); width: min(100%, 900px); gap: 10px; padding: 12px; background: var(--card); border-radius: 16px; box-shadow: var(--sh-lg); animation: rise .2s var(--ease); }
+.pdf-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 14px; border: 1px solid var(--line, #e5e7eb); border-radius: 12px; background: var(--card); cursor: pointer; font: inherit; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.pdf-card:hover { border-color: #02824F; box-shadow: 0 4px 14px rgba(2, 130, 79, .15); transform: translateY(-1px); }
+.pdf-card b { font-size: 14px; }
+.pdf-card small { color: var(--muted); font-size: 12.5px; line-height: 1.35; }
+.pdf-ic { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; background: #e7f5ee; color: #02824F; font-size: 17px; font-weight: 700; }
+.pdf-tag { margin-top: 6px; font-size: 12px; font-weight: 600; color: #02824F; }
