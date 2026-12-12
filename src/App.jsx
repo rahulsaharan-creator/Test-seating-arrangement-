@@ -363,11 +363,13 @@ export default function App() {
   // Test step done (everything but online or offline, which has its own step)
   // ---- Multi-day online test (third type, 12 Dec 2026): dates, papers, batches, special batches, working systems
   const isMdt = test.kind === 'MDT';
-  const mdt = { dates: [], papers: 2, batches: [], special: [], specialDate: '', systems: {}, ...(test.mdt || {}) };
-  const mdtDates = [...new Set(mdt.dates.filter(Boolean))].sort();
-  const setMdt = (patch) => setTest((t) => { const m = { dates: [], papers: 2, batches: [], special: [], specialDate: '', systems: {}, ...(t.mdt || {}), ...patch }; const ds = m.dates.filter(Boolean).sort(); return { ...t, mdt: m, date: ds[0] || '' }; });
+  // like RPT: course and phases; a start date and a number of days (operator, 12 Dec 2026)
+  const mdt = { ...MDT_NEW, ...(test.mdt || {}) };
+  const mdtDates = mdt.start ? Array.from({ length: Math.max(1, Number(mdt.days) || 1) }, (_, k) => addDays(mdt.start, k)) : [];
+  mdt.batches = phases.filter((g) => (mdt.phases || []).includes(g.key)).flatMap((g) => g.batches.map((b) => b.batch));
+  const setMdt = (patch) => setTest((t) => { const m = { ...MDT_NEW, ...(t.mdt || {}), ...patch }; return { ...t, mdt: m, date: m.start || '' }; });
   const mdtStudents = isMdt ? mdt.batches.flatMap((b) => studentsByBatch[b] || []) : [];
-  const mdtOk = isMdt && mdtDates.length > 0 && mdt.dates.every(Boolean) && mdtStudents.length > 0;
+  const mdtOk = isMdt && mdtDates.length > 0 && mdtStudents.length > 0;
   const setupReady = (p) => (isMdt ? mdtOk : (test.kind || 'PRT') === 'RPT' ? !!(p.courses.length && p.rpt && p.rpt.phases.length) : !!(p.courses.length && p.slots.length && p.slots.every((s) => slotOk(s) && s.phases.length && s.batches.length)));
 
   // Special students: Monitoring and Due fee from the lists on step 1, Special batch from the Top ticks
@@ -734,8 +736,13 @@ export default function App() {
     return { online: count('Online'), offline: count('Offline'), left: r.unseated.filter(isGirl).length, inRoom, filled };
   }
   // Multi-day online test: one seating over every date (rules in lib/multiday.js); one result per date
+  const mdtCfg = () => ({ dates: mdtDates, papers: mdt.papers, labs: labsOn, girlsOk: settings.girlsOk, systems: mdt.systems, special: mdt.special.filter((b) => mdt.batches.includes(b)), specialDate: mdt.specialDate, seatOrder: settings.seatOrder, seatOrder2: settings.seatOrder2, flags });
+  // the plan for all days, shown on the Working systems step (like the RPT times list)
+  const mdtPreview = useMemo(() => (isMdt && step === 'systems' && mdtOk ? allocateMdt(mdtStudents, mdtCfg()) : null), // eslint-disable-line react-hooks/exhaustive-deps
+    [isMdt, step, mdtOk, JSON.stringify(test.mdt), mdtStudents.length, labsOn, settings.girlsOk, flags]);
   function runMdt(to = 'smd') {
-    const res = allocateMdt(mdtStudents, { dates: mdtDates, papers: mdt.papers, labs: labsOn, girlsOk: settings.girlsOk, systems: mdt.systems, special: mdt.special.filter((b) => mdt.batches.includes(b)), specialDate: mdt.specialDate, seatOrder: settings.seatOrder, seatOrder2: settings.seatOrder2, flags });
+    if (!mdtOk) { setResults(null); setStep('test'); return; } // setup not finished (or saved by the earlier version)
+    const res = allocateMdt(mdtStudents, mdtCfg());
     const out = mdtDates.map((d, i) => {
       const assigned = res.assigned.filter((x) => x.Date === d), unseated = i === 0 ? res.unseated : [];
       const usedRooms = labsOn.filter((l) => assigned.some((x) => x['Room No.'] === l.room && x.Building === l.building)).map((l) => ({ ...l, kind: 'Online', used: assigned.filter((x) => x['Room No.'] === l.room && x.Building === l.building).length }));
@@ -1018,7 +1025,7 @@ export default function App() {
             batchMap={batchMap} phaseBatches={phaseBatches} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode}
             sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'special' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustLabs} setLabCap={setLabCap}
             blds={settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b))} girlsRule={settings.girlsLate || { on: null, after: '17:30' }} noCourse={noCourse} roomsOf={(p) => general(roomsOf(p))}
-            mdtSetup={isMdt ? <MdtSetup mdt={mdt} setMdt={setMdt} batches={batches} courses={courses} /> : null} />
+            mdtSetup={isMdt ? <MdtSetup mdt={mdt} setMdt={setMdt} batches={batches} courses={courses} phases={phases} noCourse={noCourse} /> : null} />
         )}
 
         {step === 'labs' && curP && (
@@ -1033,7 +1040,7 @@ export default function App() {
         )}
 
         {step === 'systems' && isMdt && (
-          <MdtSystems mdt={mdt} setMdt={setMdt} dates={mdtDates} labs={labsOn} girlsOk={settings.girlsOk} students={mdtStudents}
+          <MdtSystems mdt={mdt} setMdt={setMdt} dates={mdtDates} labs={labsOn} girlsOk={settings.girlsOk} students={mdtStudents} plan={mdtPreview}
             back={() => setStep('special')} next={() => runMdt('smd')} />
         )}
 
@@ -1215,7 +1222,7 @@ function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, 
   const setKind = async (k) => {
     if (k === kind) return;
     if (test.papers.some((p) => p.courses.length) && !(await askConfirm('Switch the test type? The tests set up below are cleared.', 'Switch', true))) return;
-    setTest((t) => ({ ...t, kind: k, papers: [newPaper()], date: k === 'MDT' ? '' : t.date, mdt: k === 'MDT' ? { dates: [''], papers: 2, batches: [], special: [], specialDate: '', systems: {} } : undefined }));
+    setTest((t) => ({ ...t, kind: k, papers: [newPaper()], date: k === 'MDT' ? '' : t.date, mdt: k === 'MDT' ? { ...MDT_NEW } : undefined }));
   };
   const cardOf = (p, i) => (kind === 'RPT' ? (
     <RptCard key={p.id} part={part} p={p} i={i} n={test.papers.length} setPaper={setPaper} remove={() => removePaper(p.id)} courses={courses} phases={phases} sumSlot={sumSlot} ok={paperOk(p) && !specMissOf(p).length} specMiss={specMissOf(p)} start={() => start(p)} top={topOf(p)} setTop={setTopOf(p)} blds={blds} noCourse={noCourse} rooms={roomsOf(p)} nOf={(b) => (studentsByBatch[b] || []).length}
@@ -1244,6 +1251,14 @@ function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, 
     <section>
       {scene}
       <div className="card form">
+        {kind === 'MDT' && <>
+          <label className="field"><span>Start date</span>
+            <input type="date" value={(test.mdt || {}).start || ''} onChange={(e) => setTest({ ...test, date: e.target.value, mdt: { ...(test.mdt || {}), start: e.target.value } })} autoFocus />
+          </label>
+          <label className="field mdt-days"><span>Number of days</span>
+            <input type="number" min="1" max="10" value={(test.mdt || {}).days ?? 3} onChange={(e) => setTest({ ...test, mdt: { ...(test.mdt || {}), days: Math.min(10, Math.max(1, Number(e.target.value) || 1)) } })} />
+          </label>
+        </>}
         {kind !== 'MDT' && <label className="field">
           <span>Test date</span>
           <input type="date" value={test.date} onChange={(e) => setTest({ ...test, date: e.target.value })} autoFocus />
@@ -1262,7 +1277,7 @@ function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, 
         </div>
       </div>
       {kind === 'MDT' && mdtSetup}
-      {kind === 'MDT' && <Nav back={back} next={goMode} nextOk={test.papers.some(setupReady)} hint={test.papers.some(setupReady) ? '' : 'Pick the dates and the batches'} />}
+      {kind === 'MDT' && <Nav back={back} next={goMode} nextOk={test.papers.some(setupReady)} hint={test.papers.some(setupReady) ? '' : 'Pick the start date and the phases'} />}
       {kind !== 'MDT' && !test.date && <p className="muted small">Pick the test date first.</p>}
       {kind !== 'MDT' && test.date && (
         <>
@@ -2668,69 +2683,78 @@ function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoar
 }
 
 // ---------- Multi-day online test (third test type, 12 Dec 2026) ----------
+const MDT_NEW = { start: '', days: 3, courses: [], phases: [], papers: 2, special: [], specialDate: '', systems: {} };
+const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const toggleIn2 = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
 const dShort = (iso) => (iso ? fmtDateDMY(iso) : '');
 
-// Step 2: dates, 1 or 2 papers, batches, special batches
-function MdtSetup({ mdt, setMdt, batches, courses }) {
-  const [course, setCourse] = useState(() => (batches.find((b) => mdt.batches.includes(b.batch)) || {}).course || '');
-  const inCourse = batches.filter((b) => !course || b.course === course);
+// Step 2: the multi-day test card, laid out like the RPT card: course, phases, papers (shifts), special batches
+function MdtSetup({ mdt, setMdt, batches, courses, phases, noCourse }) {
+  const cs = noCourse ? ['Other'] : (mdt.courses || []);
+  const mine = phases.filter((g) => cs.includes(g.course));
+  const toggleCourse = (c) => { const n = toggleIn2(cs, c); setMdt({ courses: n, phases: (mdt.phases || []).filter((k) => n.includes(k.split('|')[0])).concat(n.includes(c) ? phases.filter((g) => g.course === c).map((g) => g.key) : []) }); };
   const picked = batches.filter((b) => mdt.batches.includes(b.batch));
   const n = picked.reduce((a, b) => a + b.count, 0), girls = picked.reduce((a, b) => a + b.girls, 0);
   const spN = picked.filter((b) => mdt.special.includes(b.batch)).reduce((a, b) => a + b.count, 0);
-  const dates = mdt.dates.length ? mdt.dates : [''];
-  const setDate = (i, v) => setMdt({ dates: dates.map((d, k) => (k === i ? v : d)) });
+  const dates = mdt.start ? Array.from({ length: Math.max(1, Number(mdt.days) || 1) }, (_, k) => addDays(mdt.start, k)) : [];
+  let q = 0;
   return (
-    <div className="card mdt-setup">
-      <div className="q">
-        <b className="q-l">1. Test dates <span className="muted small">· a multi-day test usually runs 3–4 days</span></b>
-        <div className="chips">
-          {dates.map((d, i) => (
-            <span key={i} className="mdt-date">
-              <input type="date" value={d} onChange={(e) => setDate(i, e.target.value)} aria-label={`Date ${i + 1}`} />
-              {dates.length > 1 && <button type="button" className="link small" onClick={() => setMdt({ dates: dates.filter((_, k) => k !== i) })} aria-label={`Remove date ${i + 1}`}>✕</button>}
-            </span>
-          ))}
-          {dates.length < 7 && <button type="button" className="chip-btn" onClick={() => setMdt({ dates: [...dates, ''] })}>+ Add a date</button>}
+    <div className="papers">
+      <div className="card paper">
+        <div className="paper-top">
+          <span className="slot-n">1</span>
+          <b className="grow">Multi-day test{cs.length && !noCourse ? ` · ${cs.join(', ')}` : ''}</b>
+          <span className="muted small">{dates.length ? `${fmtDateDMY(dates[0])} to ${fmtDateDMY(dates[dates.length - 1])} · ${pl(dates.length, 'day')}` : 'Pick the start date above'}</span>
         </div>
+        {!noCourse && <div className="q">
+          <b className="q-l">{++q}. Course</b>
+          <div className="chips">{courses.map((c) => <button key={c} type="button" className={`chip-btn ${cs.includes(c) ? 'on' : ''}`} onClick={() => toggleCourse(c)}>{c}</button>)}</div>
+        </div>}
+        {cs.length > 0 && (
+          <div className="q">
+            <b className="q-l">{++q}. Phases in this test</b>
+            <p className="muted small">{(mdt.phases || []).length} of {mine.length} phases · <button className="link" onClick={() => setMdt({ phases: mine.map((g) => g.key) })}>Select all</button> · <button className="link" onClick={() => setMdt({ phases: [] })}>Clear</button></p>
+            <div className="chips">
+              {mine.map((g) => (
+                <button key={g.key} type="button" className={`chip-btn ${(mdt.phases || []).includes(g.key) ? 'on' : ''}`} title={g.batches.map((b) => b.batch).join(', ')} onClick={() => setMdt({ phases: toggleIn2(mdt.phases || [], g.key) })}>
+                  {cs.length > 1 ? `${g.course} · ` : ''}{g.phase} <small>{g.count}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {picked.length > 0 && (
+          <div className="q">
+            <b className="q-l">{++q}. Shifts</b>
+            <div className="seg sm" role="group" aria-label="Shifts">
+              <button className={Number(mdt.papers) === 1 ? 'on' : ''} onClick={() => setMdt({ papers: 1 })}>1 shift (4 times a day)</button>
+              <button className={Number(mdt.papers) === 2 ? 'on' : ''} onClick={() => setMdt({ papers: 2 })}>2 shifts (same seat in both)</button>
+            </div>
+            <p className="muted small">{Number(mdt.papers) === 2 ? 'Times each day: 6:00 AM + 2:00 PM (girls allowed, not LAB-2) and 10:00 AM + 5:30 PM (boys only), one slot empty between the two papers.' : 'Times each day: 6:00 AM, 10:00 AM, 2:00 PM, 5:30 PM. Girls never at 5:30 PM or in LAB-2.'}</p>
+          </div>
+        )}
+        {picked.length > 0 && (
+          <div className="q">
+            <b className="q-l">{++q}. Special batches <span className="muted small">· optional: Paper 1 at 9:00 AM, Paper 2 at 2:00 PM, seated first</span></b>
+            <div className="chips">{picked.map((b) => <button key={b.batch} type="button" className={`chip-btn ${mdt.special.includes(b.batch) ? 'on' : ''}`} title={mdt.special.includes(b.batch) ? 'Special batch' : 'Tick to make it a special batch'} onClick={() => setMdt({ special: toggleIn2(mdt.special, b.batch) })}>{mdt.special.includes(b.batch) ? '★ ' : ''}{b.batch}<small>{b.count}</small></button>)}</div>
+            {mdt.special.length > 0 && dates.length > 1 && (
+              <label className="field mdt-spdate"><span>Day for the special batches</span>
+                <select value={mdt.specialDate || ''} onChange={(e) => setMdt({ specialDate: e.target.value })}>
+                  <option value="">Day 1</option>
+                  {dates.map((d, k) => <option key={d} value={d}>Day {k + 1} · {fmtDateDMY(d)}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+        {picked.length > 0 && <p className="rpt-batches"><b>{pl(n, 'student')}</b> · {pl(picked.length, 'batch')} · {pl(girls, 'girl')}{spN ? ` · ${spN} in special batches` : ''}</p>}
       </div>
-      <div className="q">
-        <b className="q-l">2. Papers per student</b>
-        <div className="seg" role="group" aria-label="Papers per student">
-          <button className={Number(mdt.papers) === 1 ? 'on' : ''} onClick={() => setMdt({ papers: 1 })}>1 paper · any slot</button>
-          <button className={Number(mdt.papers) === 2 ? 'on' : ''} onClick={() => setMdt({ papers: 2 })}>2 papers · same day, same seat, one slot between</button>
-        </div>
-        <p className="small muted">{Number(mdt.papers) === 2 ? 'Pairs: 6:00 AM + 2:00 PM (girls allowed, not LAB-2) and 10:00 AM + 5:30 PM (boys only).' : 'Slots 6:00 AM, 10:00 AM, 2:00 PM, 5:30 PM. Girls never at 5:30 PM or in LAB-2.'}</p>
-      </div>
-      <div className="q">
-        <b className="q-l">3. Batches in the test</b>
-        {courses.length > 0 && <div className="chips">{courses.map((c) => <button key={c} type="button" className={`chip-btn ${course === c ? 'on' : ''}`} onClick={() => setCourse(course === c ? '' : c)}>{c}</button>)}</div>}
-        <div className="chips mdt-batches">
-          <button type="button" className="link small" onClick={() => { const all = inCourse.map((b) => b.batch); const on = all.every((b) => mdt.batches.includes(b)); setMdt({ batches: on ? mdt.batches.filter((b) => !all.includes(b)) : [...new Set([...mdt.batches, ...all])] }); }}>Tick all{course ? ` ${course}` : ''}</button>
-          {inCourse.map((b) => <button key={b.batch} type="button" className={`chip-btn ${mdt.batches.includes(b.batch) ? 'on' : ''}`} onClick={() => setMdt({ batches: toggleIn2(mdt.batches, b.batch), special: mdt.special.filter((x) => x !== b.batch || !mdt.batches.includes(b.batch)) })}>{b.batch}<small>{b.count}</small></button>)}
-        </div>
-      </div>
-      {picked.length > 0 && (
-        <div className="q">
-          <b className="q-l">4. Special batches <span className="muted small">· optional: Paper 1 at 9:00 AM, Paper 2 at 2:00 PM, seated first</span></b>
-          <div className="chips">{picked.map((b) => <button key={b.batch} type="button" className={`chip-btn ${mdt.special.includes(b.batch) ? 'on' : ''}`} onClick={() => setMdt({ special: toggleIn2(mdt.special, b.batch) })}>{b.batch}<small>{b.count}</small></button>)}</div>
-          {mdt.special.length > 0 && (
-            <label className="field mdt-spdate"><span>Date for the special batches</span>
-              <select value={mdt.specialDate || ''} onChange={(e) => setMdt({ specialDate: e.target.value })}>
-                <option value="">First date</option>
-                {dates.filter(Boolean).sort().map((d) => <option key={d} value={d}>{dShort(d)}</option>)}
-              </select>
-            </label>
-          )}
-        </div>
-      )}
-      <p className="small"><b>{pl(n, 'student')}</b> in {pl(picked.length, 'batch')} · {pl(girls, 'girl')}{spN ? ` · ${spN} in special batches` : ''}</p>
     </div>
   );
 }
 
 // Step 4: working systems per date, slot and lab (empty = lab capacity, 0 = closed)
-function MdtSystems({ mdt, setMdt, dates, labs, girlsOk, students, back, next }) {
+function MdtSystems({ mdt, setMdt, dates, labs, girlsOk, students, plan, back, next }) {
   const [day, setDay] = useState(dates[0] || '');
   const d = dates.includes(day) ? day : dates[0];
   const two = Number(mdt.papers) === 2;
@@ -2782,8 +2806,51 @@ function MdtSystems({ mdt, setMdt, dates, labs, girlsOk, students, back, next })
           {seats.girls < nGirls ? ` Too few girls seats: ${nGirls - seats.girls} girls may not get a seat.` : ''}
         </span>
       </div>
+      {plan && <MdtPlan plan={plan} dates={dates} />}
       <Nav back={back} next={next} nextLabel="Make seating" />
     </section>
+  );
+}
+
+// Plan for all days, like the RPT times list: every day, every time, its students, working systems, labs and batches
+function MdtPlan({ plan, dates }) {
+  const clockOf = (t) => { const m = /(\d+):(\d+)\s*(AM|PM)/.exec(t); return m ? ((Number(m[1]) % 12) + (m[3] === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : 0; };
+  return (
+    <div className="card paper mdt-plan">
+      <div className="paper-top"><b className="grow">Plan for all days</b><span className="muted small">{pl(plan.assigned.length, 'student')} seated{plan.unseated.length ? ` · ${plan.unseated.length} without a seat` : ''} · {pl(plan.report.over.length, 'lab slot')} above working systems</span></div>
+      <table className="mdt-grid sum mdt-days-sum">
+        <thead><tr><th>Day</th><th>Date</th><th>Students</th><th>Girls</th><th>Batches</th></tr></thead>
+        <tbody>{dates.map((d, k) => { const day = plan.assigned.filter((x) => x.Date === d); return (
+          <tr key={d}><td>Day {k + 1}</td><td>{fmtDateDMY(d)}</td><td>{day.length.toLocaleString('en-IN')}</td><td>{day.filter(isGirl).length}</td><td>{new Set(day.map((x) => x.Batch)).size}</td></tr>
+        ); })}</tbody>
+      </table>
+      {dates.map((d, k) => {
+        const day = plan.assigned.filter((x) => x.Date === d);
+        const times = [...new Set(day.map((x) => `${x.Slot === 'Special' ? 'S' : ''}|${x._shifts.join(' + ')}`))].sort((a, b) => clockOf(a.split('|')[1]) - clockOf(b.split('|')[1]));
+        return (
+          <div key={d} className="q">
+            <b className="q-l">Day {k + 1} · {fmtDateDMY(d)} <span className="muted small">· {pl(day.length, 'student')}</span></b>
+            {!times.length && <p className="muted small">Nobody on this day.</p>}
+            {times.map((t) => {
+              const [sp, label] = t.split('|');
+              const at = day.filter((x) => (x.Slot === 'Special' ? 'S' : '') === sp && x._shifts.join(' + ') === label);
+              const work = plan.report.totals.filter((u) => u.date === d && u.slots === label && (u.kind === 'Special') === !!sp && (!sp || u.seated > 0)).reduce((a, u) => a + u.working, 0);
+              const labs = [...new Set(at.map((x) => x['Room No.']))];
+              const byB = [...new Set(at.map((x) => x.Batch))].sort(naturalCompare);
+              const g = at.filter(isGirl).length;
+              return (
+                <div className="rpt-time" key={t}>
+                  <p className="rpt-batches"><b>{label}{sp ? ' · special batches' : ''}</b> · <b>{pl(at.length, 'student')}</b> of {work} working systems · {labs.map((l) => `${l} (${at.filter((x) => x['Room No.'] === l).length})`).join(', ')} · {g ? `${g} girls` : 'no girls'}</p>
+                  <div className="chips">{byB.map((b) => <span key={b} className="chip-btn">{sp ? '★ ' : ''}{b} <small>{at.filter((x) => x.Batch === b).length}</small></span>)}</div>
+                  {at.length > work && <p className="small bad">{at.length - work} above working systems (up to the lab limit).</p>}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+      {plan.unseated.length > 0 && <p className="small bad">{pl(plan.unseated.length, 'student')} without a seat: {plan.unseated.slice(0, 6).map((x) => `${x.Roll_Number} (${x.Batch})`).join(', ')}{plan.unseated.length > 6 ? ' …' : ''}. Add working systems, open a closed slot or add a day.</p>}
+    </div>
   );
 }
 
