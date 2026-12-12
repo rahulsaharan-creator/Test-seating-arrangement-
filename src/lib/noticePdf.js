@@ -142,7 +142,7 @@ export function smdPdf(jsPDF, autoTable, items, { dateISO, dayTitle }) {
       startY: y, margin: { left: M, right: M }, theme: 'grid',
       head: [['Building', 'Room No.', ...codes, 'Grand Total']], body,
       foot: [[{ content: many ? `${meta.paper || meta.title} Total` : 'Grand Total', colSpan: 2 }, ...grand.map(String), String(result.assigned.length)]],
-      styles: tableStyle, headStyles: headStyle, footStyles: { fillColor: SUB_BG, textColor: NAVY, fontStyle: 'bold', fontSize: 10 }, showFoot: 'lastPage',
+      styles: tableStyle, headStyles: headStyle, footStyles: { fillColor: SUB_BG, textColor: NAVY, fontStyle: 'bold', fontSize: 10 }, alternateRowStyles: { fillColor: ALT }, showFoot: 'lastPage',
     });
     y = doc.lastAutoTable.finalY + 8;
   }
