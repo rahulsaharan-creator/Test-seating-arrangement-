@@ -190,10 +190,11 @@ function ConfirmHost() {
 // Mode of a batch in a test (from its papers), and of a group of batches: Online, Offline or Both
 export const batchModeOf = (p, b) => { const m = new Set((p.slots || []).filter((s) => s.batches.includes(b)).map((s) => (s.mode === 'Both' ? ((s.off || []).includes(b) ? 'Offline' : 'Online') : s.mode || 'Both'))); return m.size === 1 ? [...m][0] : 'Both'; };
 export const groupMode = (p, g) => { const m = new Set(g.batches.map((b) => batchModeOf(p, b))); return m.size === 1 ? [...m][0] : 'Both'; };
-const TILE_IC = { students: '⇪', test: '☑', mode: '⇄', labs: '▣', rooms: '▦', smd: '#', result: '✓' };
+const TILE_IC = { students: '⇪', test: '☑', special: '★', mode: '⇄', labs: '▣', rooms: '▦', smd: '#', result: '✓' };
 const STEPS = [
   { id: 'students', label: 'Admission list' },
   { id: 'test', label: 'Test & papers' },
+  { id: 'special', label: 'Monitoring & due fee' },
   { id: 'mode', label: 'Online / Offline' },
   { id: 'labs', label: 'Online seating' },
   { id: 'rooms', label: 'Offline seating' },
@@ -376,15 +377,20 @@ export default function App() {
   const pinSeatOf = new Map([...pinRooms, ...pinLabs].map((r) => [roomKey(r), Number(r.capacity) || 0]));
   const admRolls = useMemo(() => new Set((adm?.students || []).map((x) => String(x.Roll_Number))), [adm]);
   // Students of a list found in the admission list (a student on both lists is seated with the due fee students only)
-  const listNeed = (f) => { const due = new Set(lists['Due fee'].map(String)); return lists[f].filter((r) => admRolls.has(String(r)) && (f === 'Due fee' || !due.has(String(r)))).length; };
+  // (operator, 12 Dec 2026): count only the students of the batches picked for the test, so the rooms kept match them
+  const testRolls = useMemo(() => new Set([...appearingRolls].map(String)), [appearingRolls.size, papers]);
+  const listNeed = (f) => { const due = new Set(lists['Due fee'].map(String)); const inTest = testRolls.size ? testRolls : admRolls; return lists[f].filter((r) => inTest.has(String(r)) && (f === 'Due fee' || !due.has(String(r)))).length; };
   const keptSeats = (f) => (settings.pins[f] || []).reduce((a, k) => a + (pinSeatOf.get(k) || 0), 0);
   const special = ['Monitoring', 'Due fee'].map((f) => ({ flag: f, n: flagCount(f), need: listNeed(f), seats: keptSeats(f), kept: keptSeats(f) > 0 })).filter((x) => x.n || x.need);
   const setPinCapOf = (k, v) => setPinCap((m) => { const x = { ...m }; const base = [...roomsOn, ...labsOn].find((r) => roomKey(r) === k); if (base && Number(v) === Number(base.capacity)) delete x[k]; else x[k] = Math.max(0, Number(v) || 0); return x; });
-  // What stops Continue on step 1: seating rules not answered, monitoring / due fee students without enough kept seats
+  // What stops Continue on step 1: seating rules not answered
   const step1Errors = [
     ...(!settings.seatOrder ? ['Seating rules: choose the seat order.'] : !settings.seatOrder2 ? ['Seating rules: choose the second seat rule (or No second rule).'] : []),
     ...(settings.girlsLate?.on == null ? ['Seating rules: answer the RPT girls rule (Yes or No).'] : []),
     ...(settings.apart == null ? ['Seating rules: answer “keep brothers and sisters apart” (Yes or No).'] : []),
+  ];
+  // What stops Continue on the monitoring / due fee step: students of the test without enough kept seats
+  const specialErrors = [
     ...['Monitoring', 'Due fee'].flatMap((f) => {
       const need = lists[f].length ? listNeed(f) : 0, seats = keptSeats(f);
       if (!need) return [];
@@ -826,8 +832,8 @@ export default function App() {
   const smdOwned = new Set(smdCodes.filter((c) => c.name.trim()).flatMap((c) => c.batches));
   const smdMissing = smdBatches.filter((b) => !smdOwned.has(b));
   const smdNoName = smdCodes.some((c) => c.batches.length && !c.name.trim());
-  const canOpen = (id) => (id === 'students' ? true : step1Errors.length ? false : id === 'test' ? !!adm : id === 'mode' ? !!adm && !!test.date && papers.some(setupReady) : id === 'smd' ? !!results : id === 'result' ? !!results && !smdMissing.length && !smdNoName : setupOk);
-  const doneMark = (id) => (id === 'students' ? !!adm : id === 'test' ? !!test.date && papers.some(setupReady) : id === 'mode' ? papers.some((p) => p.done) : false);
+  const canOpen = (id) => (id === 'students' ? true : step1Errors.length ? false : id === 'test' ? !!adm : id === 'special' ? !!adm && !!test.date && papers.some(setupReady) : specialErrors.length ? false : id === 'mode' ? !!adm && !!test.date && papers.some(setupReady) : id === 'smd' ? !!results : id === 'result' ? !!results && !smdMissing.length && !smdNoName : setupOk);
+  const doneMark = (id) => (id === 'students' ? !!adm : id === 'test' ? !!test.date && papers.some(setupReady) : id === 'special' ? (lists.Monitoring.length + lists['Due fee'].length > 0 && !specialErrors.length) : id === 'mode' ? papers.some((p) => p.done) : false);
   // what each step's scene shows: the real split and how full the chosen labs and rooms are
   const sceneTotals = papers.flatMap((p) => p.slots.map((s) => countSlot(p, s))).reduce((a, c) => ({ online: a.online + c.online, offline: a.offline + c.offline }), { online: 0, offline: 0 });
   const firstSlot = papers[0] && papers[0].slots[0];
@@ -916,22 +922,6 @@ export default function App() {
               <b className="q-l">Seating rules <span className="muted small">· answer each one; nothing is chosen for you</span></b>
               <SeatRules settings={settings} setSettings={setSettings} students={adm?.students || []} />
             </div>
-            <details className="fold" open={lists.Monitoring.length + lists['Due fee'].length > 0}>
-              <summary>Monitoring and due fee students <span className="muted">· {lists.Monitoring.length} monitoring, {lists['Due fee'].length} due fee</span></summary>
-              {(() => { const dueSet = new Set(lists['Due fee']); const both = lists.Monitoring.filter((r) => dueSet.has(r)).length; return both ? <p className="small warnt">{pl(both, 'student')} on both lists: seated with the due fee students only.</p> : null; })()}
-              {['Monitoring', 'Due fee'].map((f) => (
-                <div className="card special" key={f}>
-                  <div className="special-head"><b>{f} students</b><span className="muted small">{pl(lists[f].length, 'roll number')}{lists[f].length && adm ? ` · ${listNeed(f)} in the admission list` : ''}</span></div>
-                  <div className="special-list">
-                    <RollBox rolls={lists[f]} onChange={(rolls) => setLists((l) => ({ ...l, [f]: rolls }))} label={`${f} roll numbers`} />
-                    <RollUpload onFile={(file) => onRollFile(f, file)} />
-                  </div>
-                  {lists[f].length > 0 && <PinPicker rooms={pinRooms} labs={pinLabs} order={settings.buildingOrder} value={settings.pins[f] || []} other={lists[f === 'Monitoring' ? 'Due fee' : 'Monitoring'].length ? settings.pins[f === 'Monitoring' ? 'Due fee' : 'Monitoring'] || [] : []}
-                    otherLabel={f === 'Monitoring' ? 'due fee' : 'monitoring'} need={listNeed(f)} setCap={setPinCapOf}
-                    onChange={(keys) => setSettings((x) => ({ ...x, pins: { ...x.pins, [f]: keys } }))} label={f} />}
-                </div>
-              ))}
-            </details>
             {showErr && step1Errors.length > 0 && (
               <div className="alert bad" role="alert"><span><b>Seating cannot start yet:</b>{step1Errors.map((e) => <Fragment key={e}><br />· {e}</Fragment>)}</span></div>
             )}
@@ -942,10 +932,42 @@ export default function App() {
           </section>
         )}
 
+        {step === 'special' && (
+          <section>
+            <div className="card">
+              <b className="q-l">Monitoring and due fee students</b>
+              <p className="small muted">Paste or upload their roll numbers, then pick the rooms or labs kept for them. Only students of the batches picked for this test are counted, so keep just that many seats.</p>
+              <div className="special-count">
+                <span><b>{listNeed('Monitoring')}</b> monitoring</span><span><b>{listNeed('Due fee')}</b> due fee</span><span className="muted small">in this test's batches ({pl(testRolls.size, 'student')})</span>
+              </div>
+            </div>
+              {(() => { const dueSet = new Set(lists['Due fee']); const both = lists.Monitoring.filter((r) => dueSet.has(r)).length; return both ? <p className="small warnt">{pl(both, 'student')} on both lists: seated with the due fee students only.</p> : null; })()}
+              {['Monitoring', 'Due fee'].map((f) => (
+                <div className="card special" key={f}>
+                  <div className="special-head"><b>{f} students</b><span className="muted small">{pl(lists[f].length, 'roll number')}{lists[f].length && adm ? ` · ${listNeed(f)} in this test` : ''}</span></div>
+                  <div className="special-list">
+                    <RollBox rolls={lists[f]} onChange={(rolls) => setLists((l) => ({ ...l, [f]: rolls }))} label={`${f} roll numbers`} />
+                    <RollUpload onFile={(file) => onRollFile(f, file)} />
+                  </div>
+                  {lists[f].length > 0 && <PinPicker rooms={pinRooms} labs={pinLabs} order={settings.buildingOrder} value={settings.pins[f] || []} other={lists[f === 'Monitoring' ? 'Due fee' : 'Monitoring'].length ? settings.pins[f === 'Monitoring' ? 'Due fee' : 'Monitoring'] || [] : []}
+                    otherLabel={f === 'Monitoring' ? 'due fee' : 'monitoring'} need={listNeed(f)} setCap={setPinCapOf}
+                    onChange={(keys) => setSettings((x) => ({ ...x, pins: { ...x.pins, [f]: keys } }))} label={f} />}
+                </div>
+              ))}
+            {showErr && specialErrors.length > 0 && (
+              <div className="alert bad" role="alert"><span><b>Cannot continue yet:</b>{specialErrors.map((e) => <Fragment key={e}><br />· {e}</Fragment>)}</span></div>
+            )}
+            <Nav back={() => setStep('test')} next={() => {
+              if (specialErrors.length) { setShowErr(true); setTimeout(() => { const el = document.querySelector('.main .alert.bad'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 30); return; }
+              setShowErr(false); setStep('mode');
+            }} />
+          </section>
+        )}
+
         {(step === 'test' || step === 'mode') && (
-          <PaperStep key={step} part={step === 'mode' ? 'mode' : 'setup'} scene={step === 'mode' ? <Scene kind="split" online={sceneTotals.online} offline={sceneTotals.offline} /> : <Scene kind="calendar" date={test.date} time={firstSlot && firstSlot.start} />} setupReady={setupReady} goMode={() => setStep('mode')} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
+          <PaperStep key={step} part={step === 'mode' ? 'mode' : 'setup'} scene={step === 'mode' ? <Scene kind="split" online={sceneTotals.online} offline={sceneTotals.offline} /> : <Scene kind="calendar" date={test.date} time={firstSlot && firstSlot.start} />} setupReady={setupReady} goMode={() => setStep('special')} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
             batchMap={batchMap} phaseBatches={phaseBatches} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode}
-            sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'test' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustLabs} setLabCap={setLabCap}
+            sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'special' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustLabs} setLabCap={setLabCap}
             blds={settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b))} girlsRule={settings.girlsLate || { on: null, after: '17:30' }} noCourse={noCourse} roomsOf={(p) => general(roomsOf(p))} />
         )}
 
@@ -986,7 +1008,7 @@ export default function App() {
           <div className="side-body">
             <SummaryBar adm={adm} papers={papers} appearing={appearing} groups={sumRows} special={special} kind={test.kind || 'PRT'}
               rules={`${SEAT_ORDERS[settings.seatOrder] || 'Seat order not chosen'}${settings.seatOrder2 && settings.seatOrder2 !== 'none' ? `, then ${(SEAT_ORDERS[settings.seatOrder2] || '').toLowerCase()}` : ''} · girls rule ${settings.girlsLate?.on ? `from ${fmtTime(settings.girlsLate.after || '17:30')}` : 'off'} · brothers and sisters apart: ${settings.apart ? 'yes' : 'no'}`}
-              results={step === 'result' ? results : null} goRules={() => setStep('students')} />
+              results={step === 'result' ? results : null} goRules={() => setStep('students')} goSpecial={() => setStep('special')} />
           </div>
         </aside>
       )}
@@ -1000,7 +1022,7 @@ export default function App() {
 // Summary on the right: only what the operator needs to decide. Before seating: how many students sit, and for each
 // time whether the labs and classrooms are enough; monitoring / due fee seats; the seating rules. After seating: the
 // outcome in one line, then online / offline / without a seat, and each seating file.
-function SummaryBar({ adm, papers, appearing, groups, special, results, kind, rules, goRules }) {
+function SummaryBar({ adm, papers, appearing, groups, special, results, kind, rules, goRules, goSpecial }) {
   const n = (v) => Number(v || 0).toLocaleString('en-IN');
   const Bar = ({ label, need, have, note, shortText }) => {
     const pct = have ? Math.min(100, Math.round((need / have) * 100)) : need ? 100 : 0;
@@ -1016,10 +1038,11 @@ function SummaryBar({ adm, papers, appearing, groups, special, results, kind, ru
   const sp = special.length > 0 && (
     <div className="sgrp">
       <h4>Monitoring and due fee</h4>
+      <p className="small muted">From the batches picked for this test: {special.map((x) => `${n(x.need)} ${x.flag === 'Due fee' ? 'due fee' : 'monitoring'}`).join(', ')}. Keep only that many seats.</p>
       {special.map((x) => (
-        <div key={x.flag} className={`sline ${x.seats >= x.need && x.seats ? 'good' : 'bad'}`}>
+        <div key={x.flag} className={`sline ${x.seats >= x.need && x.seats ? 'good' : x.need ? 'bad' : ''}`}>
           <span>{x.flag}</span><b>{n(x.need)} students · {n(x.seats)} seats kept</b>
-          {(!x.seats || x.seats < x.need) && goRules && <button className="link small" onClick={goRules}>Pick their rooms</button>}
+          {x.need > 0 && (!x.seats || x.seats < x.need) && goSpecial && <button className="link small" onClick={goSpecial}>Pick their rooms</button>}
         </div>
       ))}
     </div>

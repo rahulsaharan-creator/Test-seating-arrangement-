@@ -941,3 +941,6 @@ input[type=text], input[type=number], input[type=date], input[type=time], select
 .rule-then { display: inline-flex; align-items: center; gap: 8px; }
 .rule-layers { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
 .rule-layers .rule-then { flex-direction: column; align-items: flex-start; gap: 4px; }
+
+.special-count { display: flex; gap: 18px; align-items: baseline; flex-wrap: wrap; margin-top: 8px; }
+.special-count b { font-size: 22px; color: #02824F; margin-right: 4px; }
