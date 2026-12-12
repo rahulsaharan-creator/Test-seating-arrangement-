@@ -123,12 +123,24 @@ export function allocateMdt(students, cfg) {
     const room = (u) => Math.max(0, (useLimit ? u.limit : u.cap) - u.list.length) * (u.cap > 0 ? 1 : 0);
     const girls = list.filter(isGirl), boys = list.filter((x) => !isGirl(x));
     const fill = (people, us) => { let i = 0; for (const u of us) { const n = Math.min(room(u), people.length - i); if (n > 0) { u.list.push(...people.slice(i, i + n)); i += n; } } return people.slice(i); };
-    const grp = labDays.find((g) => g.filter((u) => u.girls).reduce((a, u) => a + room(u), 0) >= girls.length && g.reduce((a, u) => a + room(u), 0) >= list.length);
-    if (grp) {
-      const gu = grp.filter((u) => u.girls).sort((a, b) => room(b) - room(a)), bu = grp.filter((u) => !u.girls);
-      fill(girls, gu); const rest = fill(boys, bu); fill(rest, gu);
+    const fits = (us) => us.filter((u) => u.girls).reduce((a, u) => a + room(u), 0) >= girls.length && us.reduce((a, u) => a + room(u), 0) >= list.length;
+    const put = (us) => { const gu = us.filter((u) => u.girls).sort((a, b) => room(b) - room(a)), bu = us.filter((u) => !u.girls).sort((a, b) => room(b) - room(a)); fill(girls, gu); const rest = fill(boys, bu); fill(rest, gu); };
+    const isOff = (g) => g[0] && g[0].lab.mode === 'Offline';
+    // 1. whole in one lab on one day
+    const grp = labDays.find((g) => !isOff(g) && fits(g));
+    if (grp) { put(grp); return []; }
+    // 2. too big for any one lab: split over the labs of one day (operator, 12 Dec 2026: split over labs before halls)
+    for (const date of dates) {
+      const us = units.filter((u) => u.date === date && u.lab.mode !== 'Offline');
+      if (!fits(us)) continue;
+      put(us);
+      const used = [...new Set(us.filter((u) => u.list.some((x) => x.Batch === batch)).map((u) => u.lab.room))];
+      if (used.length > 1) splits.push(`${batch}: split over ${used.join(', ')} on ${date} (no single lab had room for the whole batch)`);
       return [];
     }
+    // 3. classrooms (offline): whole in one room on one day
+    const off = labDays.find((g) => isOff(g) && fits(g));
+    if (off) { put(off); return []; }
     return place(batch, list, units, useLimit);
   };
   const groups = byBatch(regular);
