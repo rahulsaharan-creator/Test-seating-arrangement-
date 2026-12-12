@@ -4,7 +4,7 @@ import { naturalCompare, phaseOf } from './engine.js';
 const C = {
   navy: 'FF1E3A5F', green: 'FF14532D', brown: 'FF713F12', text: 'FF333333',
   titleFill: 'FFDBEAFE', subFill: 'FFE0E7FF', headFill: 'FFDCFCE7', totFill: 'FFFEF9C3',
-  bTotFill: 'FFE0F2FE', white: 'FFFFFFFF', grey: 'FFF3F4F6',
+  bTotFill: 'FFE0F2FE', white: 'FFFFFFFF', grey: 'FFE5E7EB',
 };
 const MARGINS = { left: 0.19685, right: 0.19685, top: 0.19685, bottom: 0.19685, header: 0.19685, footer: 0.19685 };
 const fill = (argb) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
@@ -42,6 +42,21 @@ function textFormat(wb) {
     const f = c.font || {}, sz = Number(f.size) || 10;
     c.font = { ...f, name: 'Arial', ...(sz >= 14 ? { size: 14, bold: true } : sz >= 12 ? { size: 12, bold: true } : { size: 10 }) };
   })));
+  // Data rows alternate light and dark, as in the PDFs: a row is data when none of its cells is bold and none has a
+  // coloured fill; each table starts light again after a heading or total row. Empty cells without a border (the gap
+  // column) stay white.
+  const isWhite = (c) => { const a = c.fill && c.fill.fgColor && c.fill.fgColor.argb; return !a || a === C.white || a === C.grey; };
+  wb.eachSheet((ws) => {
+    if (ws.name === 'Feedback List') return; // has its own light/dark rows (rooms and their batches together)
+    let k = 0;
+    ws.eachRow({ includeEmpty: true }, (row) => {
+      const cells = []; row.eachCell({ includeEmpty: false }, (c) => cells.push(c));
+      const data = cells.length && cells.every((c) => !(c.font && c.font.bold) && isWhite(c));
+      if (!data) { k = 0; return; }
+      const bg = k++ % 2 ? C.grey : C.white;
+      row.eachCell({ includeEmpty: true }, (c) => { if (c.value !== null && c.value !== undefined && c.value !== '' || c.border) c.fill = fill(bg); });
+    });
+  });
   return wb;
 }
 

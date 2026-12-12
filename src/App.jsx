@@ -2521,10 +2521,10 @@ function ResultStep({ results, metaFor, order, reshuffle, download, downloadBoar
   }, [board, menu]);
   const hasDue = boardData.some((p) => p.rows.some((st) => st.Flag === 'Due fee'));
   const pdfCards = [
-    { id: 'board', ic: '📋', t: 'Notice board', s: 'Without due fee students · monitoring students included' },
-    ...(hasDue ? [{ id: 'boardDue', ic: '📋', t: 'Notice board', s: 'With due fee students · everyone' }] : []),
-    { id: 'attendance', ic: '✍', t: 'Attendance sheet', s: 'One PDF · every room on its own page' },
-    { id: 'smd', ic: '#', t: 'SMD sheet', s: 'One PDF · students per room by paper code' },
+    { id: 'board', ic: '📋', t: 'Notice board', s: 'Without due fee' },
+    ...(hasDue ? [{ id: 'boardDue', ic: '📋', t: 'Notice board', s: 'With due fee' }] : []),
+    { id: 'attendance', ic: '✍', t: 'Attendance sheet', s: 'Room by room' },
+    { id: 'smd', ic: '#', t: 'SMD sheet', s: 'By paper code' },
   ];
   const [look, setLook] = useState('cards');
   const n = (v) => Number(v || 0).toLocaleString('en-IN');
