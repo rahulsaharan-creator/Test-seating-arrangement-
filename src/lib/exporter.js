@@ -35,6 +35,16 @@ const parseDate = (iso) => { const [y, m, d] = iso.split('-').map(Number); retur
 export const fmtDateDMY = (iso) => { const { y, m, d } = parseDate(iso); return `${String(d).padStart(2,'0')}-${String(m).padStart(2,'0')}-${y}`; };
 const fmtDateLong = (iso) => { const { m, d } = parseDate(iso); return `${d} ${MONTHS[m - 1]}`; };
 
+// Same text format as the PDFs (operator, 12 Dec 2026): Arial everywhere; main titles bold 14, other title bands
+// bold 12, column headings bold 10, rows 10 (totals stay bold)
+function textFormat(wb) {
+  wb.eachSheet((ws) => ws.eachRow({ includeEmpty: false }, (row) => row.eachCell({ includeEmpty: true }, (c) => {
+    const f = c.font || {}, sz = Number(f.size) || 10;
+    c.font = { ...f, name: 'Arial', ...(sz >= 14 ? { size: 14, bold: true } : sz >= 12 ? { size: 12, bold: true } : { size: 10 }) };
+  })));
+  return wb;
+}
+
 function titleRow(ws, row, text, cols, opts) {
   ws.mergeCells(row, 1, row, cols);
   const c = ws.getCell(row, 1);
@@ -150,7 +160,7 @@ export function buildWorkbookAll(ExcelJS, items, day) {
     const batches = [...new Set(P.flatMap((p) => String(p.meta.batchesLabel || '').split(', ').filter(Boolean)))];
     let r = 1;
     titleRow(ws, r, day.dayTitle || P[0]?.meta.title || 'Seating Arrangement', last, { bold: true, size: 22, color: C.navy, bg: C.titleFill, border: med });
-    ws.getRow(r).height = 41.7; r++;
+    ws.getRow(r).height = 24; r++;
     ws.getRow(r).height = 23.85; titleRow(ws, r++, `Mode: ${modeLabel}`, last, { bold: true, size: 13, color: C.navy, bg: C.subFill, border: med });
     ws.getRow(r).height = 23.85; titleRow(ws, r++, `Batch: ${batches.join(', ')}`, last, { bold: true, size: 12, color: C.navy, bg: C.bTotFill, border: med });
     const left = { horizontal: 'left', vertical: 'middle', wrapText: true };
@@ -288,7 +298,7 @@ export function buildWorkbookAll(ExcelJS, items, day) {
     unseated.forEach((s) => ws.addRow({ ...s, Reason: s.Reason || 'No seat available' }));
   }
 
-  return wb;
+  return textFormat(wb);
 }
 
 export { phaseOf };
@@ -332,5 +342,5 @@ export function buildNoticeBoard(ExcelJS, items, dayMeta) {
     shiftLabels: (meta.slots || []).map((s) => (s.label ? `${s.label}: ` : '') + fmtTime(s.start)),
   }));
   noticeBoard(wb.addWorksheet('Notice_Board'), papers, dayMeta);
-  return wb;
+  return textFormat(wb);
 }
