@@ -65,3 +65,10 @@
   /* the sticky Back / Continue bar sits just above the summary bar */
   .app.mts .with-side .nav, .app.mts .with-side .ctabar { bottom: 60px; }
 }
+
+/* I'll pick mode: phases and batches as tap buttons */
+.pickbatches { display: grid; gap: 8px; margin-top: 8px; }
+.pickbatches .pb-row { display: grid; grid-template-columns: 120px 1fr; gap: 8px; align-items: start; }
+.pickbatches .pb-ph { display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+.pickbatches .chip-btn.elsewhere { opacity: .55; }
+@media (max-width: 700px) { .pickbatches .pb-row { grid-template-columns: 1fr; } }

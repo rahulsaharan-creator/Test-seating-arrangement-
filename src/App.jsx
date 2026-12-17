@@ -1619,6 +1619,12 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
     if ((pins[k] || []).includes(b)) apply({ pins: { ...pins, [k]: pins[k].filter((x) => x !== b) } });
     else apply({ outs: { ...outs, [k]: [...(outs[k] || []), b] } });
   };
+  // put several batches at a time in one go (a whole phase); a batch at another time moves here
+  const putMany = (k, bs) => {
+    const pins = Object.fromEntries(Object.entries(r.pins || {}).map(([j, v]) => [j, v.filter((x) => !bs.includes(x))]));
+    const outs = r.outs || {};
+    apply({ pins: { ...pins, [k]: [...(pins[k] || []), ...bs] }, outs: { ...outs, [k]: (outs[k] || []).filter((x) => !bs.includes(x)) } });
+  };
   const putAt = (k, b) => {
     const pins = Object.fromEntries(Object.entries(r.pins || {}).map(([j, v]) => [j, v.filter((x) => x !== b)]));
     const outs = r.outs || {};
@@ -1639,6 +1645,10 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
   const partN = (s, b) => (s.rolls && s.rolls[b] ? s.rolls[b].length : s.parts && s.parts[b] ? s.parts[b][1] - s.parts[b][0] : info[b]?.count || 0);
   const count = (s) => s.batches.reduce((a, b) => a + partN(s, b), 0);
   const sel = mine.filter((g) => r.phases.includes(g.key));
+  // pick mode: where each batch sits now (time index), for the tap buttons
+  const placedAt = {};
+  if (r.spread === 'pick') Object.entries(r.pins || {}).forEach(([j, bs]) => { if (Number(j) < r.times.length) bs.forEach((b) => { placedAt[b] = Number(j); }); });
+  const picker = (k) => <PickBatches groups={sel} placedAt={placedAt} k={k} onAdd={(bs) => putMany(k, bs)} onRemove={(b) => takeOut(k, b)} />;
   return (
     <div className="card paper">
       <div className="paper-top">
@@ -1741,14 +1751,14 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
                           );
                         })}
                       </div>
-                      <AddBatch groups={sel} skip={here} onAdd={(b) => putAt(k, b)} label={`Time ${k + 1}`} />
+                      {r.spread === 'pick' ? picker(k) : <AddBatch groups={sel} skip={here} onAdd={(b) => putAt(k, b)} label={`Time ${k + 1}`} />}
                     </details>
                     {byLabs && adjustTime && <details className="fold inner"><summary className="small">Change lab seats for time {k + 1} only{seatsK(k) !== seatsAll ? ` · ${seatsK(k)} seats now` : ''}</summary><LabCapTool labs={labsAtK(k)} adjust={(how, v, keys) => adjustTime(k, how, v, keys)} setOne={(key, v) => setTimeCap(k, key, v)} title={null} /></details>}
                   </>
                 ) : (
                   <>
-                    <p className="muted small">No other batches at this time.</p>
-                    <AddBatch groups={sel} skip={here} onAdd={(b) => putAt(k, b)} label={`Time ${k + 1}`} />
+                    <p className="muted small">{r.spread === 'pick' ? 'No batches here yet: tap batches below to put them at this time.' : 'No other batches at this time.'}</p>
+                    {r.spread === 'pick' ? picker(k) : <AddBatch groups={sel} skip={here} onAdd={(b) => putAt(k, b)} label={`Time ${k + 1}`} />}
                   </>
                 )}
                 {sep && sep.slots.filter((t) => t.over.includes(k)).map((t) => <p key={t.batches.join()} className="small topnote">★ {t.batches.join(', ')} sit{t.batches.length === 1 ? 's' : ''} at {t.start} to {t.end}{t.two && t.s2 ? ` and ${t.s2.start} to ${t.s2.end}` : ''} in {[...t.labs.map((x) => x.replace('|', ' · ')), ...t.blds].join(', ')}: {shiftKey(shiftsOfTime(r, r.times[k])) !== shiftKey(rowShifts(t)) ? 'closed to this time (less than 30 minutes between the papers)' : t.rows.every((x) => x.share) ? 'their empty seats are used by this time' : t.rows.some((x) => x.share) ? 'partly kept for them' : 'kept for them only, this time uses the other labs and rooms'}.</p>)}
@@ -1914,6 +1924,35 @@ function GirlsMoved({ sw, cutoff, donor, pick }) {
 }
 
 // Put a whole batch at one time: pick the phase, then the batch
+// "I'll pick" mode: every phase with its batches as buttons. Tap a batch to put it at this time (tap again to take it
+// out); a batch at another time shows that time and moves here when tapped; "Add all left" puts the phase's free batches.
+function PickBatches({ groups, placedAt, k, onAdd, onRemove }) {
+  return (
+    <div className="pickbatches">
+      {groups.map((g) => {
+        const free = g.batches.filter((b) => placedAt[b.batch] == null).map((b) => b.batch);
+        return (
+          <div className="pb-row" key={g.key}>
+            <span className="pb-ph"><b>{g.phase}</b>{free.length > 0 && <button type="button" className="link small" onClick={() => onAdd(free)}>Add all left ({free.length})</button>}</span>
+            <div className="chips">
+              {g.batches.map((b) => {
+                const at = placedAt[b.batch], here = at === k;
+                return (
+                  <button key={b.batch} type="button" className={`chip-btn sm ${here ? 'on' : at != null ? 'elsewhere' : ''}`} aria-pressed={here}
+                    title={here ? 'At this time: tap to take it out' : at != null ? `At Time ${at + 1}: tap to move it here` : 'Tap to put it at this time'}
+                    onClick={() => (here ? onRemove(b.batch) : onAdd([b.batch]))}>
+                    {b.batch} <small>{b.count}{at != null && !here ? ` · T${at + 1}` : ''}</small>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function AddBatch({ groups, skip, onAdd, label }) {
   const [g, setG] = useState('');
   const [b, setB] = useState('');
