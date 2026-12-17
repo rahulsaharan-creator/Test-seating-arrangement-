@@ -79,7 +79,8 @@ export function smdTimes(items) {
   for (const it of items) {
     if (!it.rows.length) continue;
     const k = lbl(it.meta || {});
-    const g = map.get(k) || { time: k, start: ((it.meta || {}).slots || [])[0]?.start || '', rows: [], rooms: [] };
+    const sl = ((it.meta || {}).slots || []).length ? it.meta.slots.map((x) => x.start) : ((it.meta || {}).shifts || []);
+    const g = map.get(k) || { time: k, start: sl[0] || '', s1: sl[0] ? fmtTime(sl[0]) : '', s2: sl[1] ? fmtTime(sl[1]) : '', rows: [], rooms: [] };
     g.rows.push(...it.rows);
     for (const rm of it.rooms) if (!g.rooms.some((x) => x.building === rm.building && String(x.room) === String(rm.room))) g.rooms.push(rm);
     map.set(k, g);
@@ -89,6 +90,18 @@ export function smdTimes(items) {
     const rooms = g.rooms.filter((rm) => has(g.rows, rm));
     return { ...g, rooms, blds: [...new Set(rooms.map((x) => x.building))] };
   });
+}
+// SMD layout (operator, 17 Dec 2026, from their sample sheet): one block per building; a row for each room at each
+// time with Date, Shift 1, Shift 2, the students of each paper code and the total; building total; grand total
+export function smdBlocks(items, dateISO) {
+  const times = smdTimes(items);
+  const day = (() => { const [, m, d] = String(dateISO || '').split('-').map(Number); return m ? `${d} ${MONTHS[m - 1].slice(0, 3)}` : ''; })();
+  const blds = [];
+  for (const g of times) for (const b of g.blds) if (!blds.includes(b)) blds.push(b);
+  return blds.map((b) => ({ b, rows: times.flatMap((g) => g.rooms.filter((r) => r.building === b).map((room) => {
+    const occ = g.rows.filter((st) => st.Building === room.building && String(st['Room No.']) === String(room.room));
+    return { room: room.room, date: occ[0]?._date ? (() => { const [, m, d] = occ[0]._date.split('-').map(Number); return `${d} ${MONTHS[m - 1].slice(0, 3)}`; })() : day, s1: g.s1, s2: g.s2, occ };
+  })) }));
 }
 const inRoom = (rows, room) => rows.filter((s) => s.Building === room.building && String(s['Room No.']) === String(room.room));
 
@@ -271,36 +284,34 @@ export function buildWorkbookAll(ExcelJS, items, day) {
     ws.pageSetup = { orientation: 'portrait', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: MARGINS };
   }
 
-  // ---------- SMD: time by time (operator, 17 Dec 2026): each test time (e.g. 9:00 AM to 12:00 PM), the labs and rooms
-  // used at that time, building by building, with the students of each paper code; seatings at the same time are joined
+  // ---------- SMD: block per building, a row per room per time (Date, Shift 1, Shift 2), students per paper code
   {
     const ws = wb.addWorksheet('SMD');
     const phases = [...new Set(P.flatMap((p) => p.rows.map((x) => x.CB)))].filter(Boolean).sort(naturalCompare);
-    const ncol = 3 + phases.length;
-    ws.columns = [{ width: 12 }, { width: 12 }, ...phases.map(() => ({ width: 11 })), { width: 12 }];
+    const ncol = 6 + phases.length;
+    ws.columns = [{ width: 12 }, { width: 12 }, { width: 10 }, { width: 11 }, { width: 11 }, ...phases.map(() => ({ width: 11 })), { width: 13 }];
     let r = 1;
-    for (const g of smdTimes(P.map((p) => ({ meta: p.meta, rows: p.rows, rooms: p.rooms })))) {
-      titleRow(ws, r++, `Time: ${g.time}  ·  ${g.rows.length} students`, ncol, { bold: true, size: 13, color: C.white, bg: C.navy });
-      head(ws, r++, ['Building', 'Room / Lab', ...phases, 'Total']);
-      const grand = phases.map(() => 0);
-      for (const b of g.blds) {
-        const bt = phases.map(() => 0);
-        for (const room of g.rooms.filter((x) => x.building === b)) {
-          const occ = inRoom(g.rows, room);
-          const counts = phases.map((x) => occ.filter((st) => st.CB === x).length);
-          counts.forEach((n, i) => { bt[i] += n; });
-          [b, roomVal(room.room), ...counts.map((n) => n || null), occ.length].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c); });
-          r++;
-        }
-        if (g.rooms.filter((x) => x.building === b).length > 1) { // one room: its row is already the building total
-          [`${b} Total`, null, ...bt, bt.reduce((x, y) => x + y, 0)].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c, { bold: true, color: C.navy, bg: C.bTotFill, border: med }); });
-          r++;
-        }
-        bt.forEach((n, i) => { grand[i] += n; });
+    const grand = phases.map(() => 0);
+    const totRow = (label, nums, all, o) => {
+      [label, null, null, null, null, ...nums, all].forEach((v, j) => { const c = ws.getCell(r, j + 1); if (v != null) c.value = v; style(c, o); });
+      ws.mergeCells(r, 1, r, 5);
+      r++;
+    };
+    for (const blk of smdBlocks(P.map((p) => ({ meta: p.meta, rows: p.rows, rooms: p.rooms })), dateISO)) {
+      titleRow(ws, r++, `🏢  ${blk.b}`, ncol, { bold: true, size: 12, color: C.navy, bg: C.titleFill });
+      head(ws, r++, ['Building', 'Room No.', 'Date', 'Shift 1', 'Shift 2', ...phases, 'Grand Total']);
+      const bt = phases.map(() => 0);
+      for (const x of blk.rows) {
+        const counts = phases.map((c) => x.occ.filter((st) => st.CB === c).length);
+        counts.forEach((n, i) => { bt[i] += n; });
+        [blk.b, roomVal(x.room), x.date, x.s1, x.s2 || null, ...counts.map((n) => n || null), x.occ.length].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c); });
+        r++;
       }
-      ['Time Total', null, ...grand, g.rows.length].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c, { bold: true, size: 11, color: C.navy, bg: C.subFill, border: med }); });
-      r += 3;
+      totRow(`${blk.b} Total`, bt, bt.reduce((a, n) => a + n, 0), { bold: true, color: C.navy, bg: C.bTotFill, border: med });
+      bt.forEach((n, i) => { grand[i] += n; });
+      r++;
     }
+    totRow('Grand Total', grand, grand.reduce((a, n) => a + n, 0), { bold: true, size: 11, color: C.navy, bg: C.subFill, border: med });
   }
 
   // ---------- Feedback List: per building, each room, and the batches in it with their student count

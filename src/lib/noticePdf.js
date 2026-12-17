@@ -2,7 +2,7 @@
 // Two PDFs only (operator, 11 Dec 2026): everyone except the due fee students (monitoring students included), and
 // everyone with the due fee students. No PDF per building or floor.
 import { naturalCompare } from './engine.js';
-import { fmtDateDMY, fmtTime, seatingLayout, smdTimes } from './exporter.js';
+import { fmtDateDMY, fmtTime, seatingLayout, smdBlocks } from './exporter.js';
 
 const labelsOf = (meta) => (meta.slots && meta.slots.length
   ? meta.slots.map((s) => (s.label ? `${s.label}: ` : '') + fmtTime(s.start))
@@ -116,37 +116,37 @@ export function attendancePdf(jsPDF, autoTable, items, { dateISO }) {
   return doc.output('blob');
 }
 
-// ---------- SMD PDF: one PDF, as the SMD sheet: time by time, the labs and rooms used with the students per paper code
+// ---------- SMD PDF: one PDF, as the SMD sheet: per building, each room at each time with the students per paper code
 export function smdPdf(jsPDF, autoTable, items, { dateISO, dayTitle }) {
   const codes = [...new Set(items.flatMap((x) => x.result.assigned.map((s) => s.CB)))].filter(Boolean).sort(naturalCompare);
   if (!items.some((x) => x.result.assigned.length)) return null;
-  const { doc, M, band, footer } = pdfBase(jsPDF, codes.length > 8 ? 'landscape' : 'portrait');
+  const { doc, M, band, footer } = pdfBase(jsPDF, codes.length > 5 ? 'landscape' : 'portrait');
   let y = band(M, `${dayTitle || 'Test'} · SMD · ${fmtDateDMY(dateISO)}`, { size: 14, bg: TITLE_BG, h: 11 }) + 3;
-  for (const g of smdTimes(items.map(({ result, meta }) => ({ meta, rows: result.assigned, rooms: result.usedRooms })))) {
+  const grand = codes.map(() => 0);
+  const tot = { fontStyle: 'bold', fillColor: [219, 234, 254], halign: 'center' };
+  for (const blk of smdBlocks(items.map(({ result, meta }) => ({ meta, rows: result.assigned, rooms: result.usedRooms })), dateISO)) {
     if (y > doc.internal.pageSize.getHeight() - 40) { doc.addPage(); y = M; }
-    y = band(y, `Time: ${g.time} · ${g.rows.length} students`, { size: 12, bg: SUB_BG, h: 8 }) + 2;
-    const grand = codes.map(() => 0);
-    const body = [];
-    const tot = { fontStyle: 'bold', fillColor: [219, 234, 254] };
-    for (const b of g.blds) {
-      const bt = codes.map(() => 0);
-      for (const room of g.rooms.filter((x) => x.building === b)) {
-        const occ = inRoom(g.rows, room);
-        const counts = codes.map((c) => occ.filter((s) => s.CB === c).length);
-        counts.forEach((n, i) => { bt[i] += n; });
-        body.push([b, String(room.room), ...counts.map((n) => (n ? String(n) : '')), String(occ.length)]);
-      }
-      bt.forEach((n, i) => { grand[i] += n; });
-      if (g.rooms.filter((x) => x.building === b).length > 1) body.push([{ content: `${b} Total`, colSpan: 2, styles: tot }, ...bt.map((n) => ({ content: String(n), styles: tot })), { content: String(bt.reduce((a, x) => a + x, 0)), styles: tot }]);
-    }
+    y = band(y, blk.b, { size: 12, bg: SUB_BG, h: 8 }) + 2;
+    const bt = codes.map(() => 0);
+    const body = blk.rows.map((x) => {
+      const counts = codes.map((c) => x.occ.filter((s) => s.CB === c).length);
+      counts.forEach((n, i) => { bt[i] += n; });
+      return [blk.b, String(x.room), x.date, x.s1, x.s2 || '', ...counts.map((n) => (n ? String(n) : '')), String(x.occ.length)];
+    });
+    bt.forEach((n, i) => { grand[i] += n; });
+    body.push([{ content: `${blk.b} Total`, colSpan: 5, styles: tot }, ...bt.map((n) => ({ content: String(n), styles: tot })), { content: String(bt.reduce((a, n) => a + n, 0)), styles: tot }]);
     autoTable(doc, {
       startY: y, margin: { left: M, right: M }, theme: 'grid',
-      head: [['Building', 'Room / Lab', ...codes, 'Total']], body,
-      foot: [[{ content: 'Time Total', colSpan: 2 }, ...grand.map(String), String(g.rows.length)]],
-      styles: tableStyle, headStyles: headStyle, footStyles: { fillColor: SUB_BG, textColor: NAVY, fontStyle: 'bold', fontSize: 10 }, alternateRowStyles: { fillColor: ALT }, showFoot: 'lastPage',
+      head: [['Building', 'Room No.', 'Date', 'Shift 1', 'Shift 2', ...codes, 'Grand Total']], body,
+      styles: tableStyle, headStyles: headStyle, alternateRowStyles: { fillColor: ALT },
     });
-    y = doc.lastAutoTable.finalY + 8;
+    y = doc.lastAutoTable.finalY + 6;
   }
+  autoTable(doc, {
+    startY: y, margin: { left: M, right: M }, theme: 'grid',
+    body: [[{ content: 'Grand Total', colSpan: 5 }, ...grand.map(String), String(grand.reduce((a, n) => a + n, 0))]],
+    styles: { ...tableStyle, fillColor: SUB_BG, textColor: NAVY, fontStyle: 'bold', halign: 'center' },
+  });
   footer(`SMD · ${fmtDateDMY(dateISO)}`);
   return doc.output('blob');
 }

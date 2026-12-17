@@ -230,6 +230,7 @@ export default function App() {
   const madeKey = useRef('');
   const trialCache = useRef(new Map());
   const [showErr, setShowErr] = useState(false);
+  const reachAt = useRef(0);
   const lastAt = useRef(0);
   useMotion();
 
@@ -672,16 +673,37 @@ export default function App() {
     }
     return { labs, buildings };
   }
+  // Pick for me (operator, 17 Dec 2026): labs and buildings are picked only when the operator asks ("Pick for me" on the
+  // Online or Offline seating step); then they change the picks by hand. what: 'labs' or 'buildings'.
+  function pickAll(p, what) {
+    const g0 = p.slots;
+    const keep = Object.fromEntries(g0.map((s) => [s.id, s]));
+    const tmp = { ...p, slots: g0.map((s) => (s.top ? s : what === 'labs' ? { ...s, labs: null } : { ...s, buildings: null })) };
+    const patch = pickPatch(tmp);
+    setPaper(p.id, { slots: p.slots.map((s) => (s.top || !patch[s.id] ? s : { ...keep[s.id], [what]: patch[s.id][what] || [] })), pick: { ...(p.pick || {}), [what]: 'auto' } });
+  }
+  function selfPick(p, what) {
+    setPaper(p.id, { slots: p.slots.map((s) => (s.top ? s : { ...s, [what]: [] })), pick: { ...(p.pick || {}), [what]: 'self' } });
+  }
   function startPaper(p) {
+    const rpt = (test.kind || 'PRT') === 'RPT';
+    // nothing is picked here any more: the Online seating step asks "Pick for me" or "I'll pick" (special batches keep theirs)
+    const fresh = p.slots.map((s) => (s.top ? s : { ...s, labs: [], buildings: [], ...(rpt ? { offLabs: [], roomsOff: [] } : {}) }));
+    const np = { ...p, done: true, pick: {}, slots: fresh };
+    setCur(p.id);
+    setTest((t) => ({ ...t, papers: t.papers.map((x) => (x.id === p.id ? np : x)) }));
+    setStep('labs'); // every step in order: Online seating, Offline seating, paper codes, seating
+  }
+  function pickPatch(p) {
     const patch = {};
     const rpt = (test.kind || 'PRT') === 'RPT';
     // RPT has no step to choose labs per time: pick them fresh for every time (never reuse picks saved from an earlier run).
     // Special batches seated separately keep the labs and buildings the operator picked for them.
-    const fresh = rpt ? p.slots.map((s) => (s.top ? s : { ...s, labs: null, buildings: null, offLabs: [], roomsOff: [] })) : p.slots;
+    const fresh = p.slots;
     const topS = fresh.find((s) => s.top);
     for (const g of timeGroupsOf({ ...p, slots: fresh })) {
       const own = rpt && !g.some((s) => s.top);
-      const labs = own ? [] : [...new Set(g.flatMap((s) => s.labs || []))], buildings = own ? [] : [...new Set(g.flatMap((s) => s.buildings || []))];
+      const labs = [...new Set(g.flatMap((s) => s.labs || []))], buildings = [...new Set(g.flatMap((s) => s.buildings || []))];
       const online = g.reduce((a, s) => a + countSlot(p, s).online, 0);
       const blocked = own && topS ? blockedAt({ ...p, slots: fresh }, g) : null;
       // special batches: a lab kept "only" for one batch takes no one else, so its seats count only up to that batch
@@ -705,14 +727,7 @@ export default function App() {
       const sel = { labs: online && !labs.length ? pick.labs : labs, buildings: buildings.length ? buildings : pick.buildings };
       for (const s of g) patch[s.id] = sel;
     }
-    const np = { ...p, done: true, slots: fresh.map((s) => (patch[s.id] ? { ...s, ...patch[s.id] } : { ...s, labs: s.labs || [], buildings: s.buildings || [] })) };
-    const list = test.papers.map((x) => (x.id === p.id ? np : x));
-    setCur(p.id);
-    setTest((t) => ({ ...t, papers: list }));
-    // PRT: labs and buildings are picked automatically, then the operator checks the Online and Offline seating steps
-    // and moves on with Prepare seating. RPT seats at once.
-    if ((test.kind || 'PRT') === 'RPT') { run(seed, list); return; }
-    setStep(np.slots.some((s) => countSlot(np, s).online > 0) ? 'labs' : 'rooms');
+    return patch;
   }
 
   // One seating per test: the students of all its papers are seated together (mixed by the shuffle rules), in one
@@ -952,10 +967,13 @@ export default function App() {
     const v = view;
     try { run(seed, test.papers, step === 'result' ? 'result' : step); setView(v); } catch { setStep('test'); }
   }, [adm]); // eslint-disable-line react-hooks/exhaustive-deps
-  const shown = STEPS.filter((s) => (isMdt ? !['mode', 'labs', 'rooms'].includes(s.id) : s.id !== 'systems' && (s.id !== 'labs' || labsNeeded || step === 'labs')));
+  const shown = STEPS.filter((s) => (isMdt ? !['mode', 'labs', 'rooms'].includes(s.id) : s.id !== 'systems'));
   const at = Math.max(0, shown.findIndex((s) => s.id === step));
   const showSide = !!adm && !isMdt && step !== 'students' && step !== 'result' && step !== 'smd';
   const dir = at < lastAt.current ? 'back' : 'fwd';
+  // no jumping ahead (operator, 17 Dec 2026): the step list opens only steps already reached; Continue goes one by one
+  if (at > reachAt.current) reachAt.current = at;
+  const reached = (id) => shown.findIndex((x) => x.id === id) <= reachAt.current;
   useEffect(() => { lastAt.current = at; }, [at]);
   return (
     <div className="app mts">
@@ -968,7 +986,7 @@ export default function App() {
             {shown.map((s, i) => {
               const done = doneMark(s.id) && step !== s.id;
               return (
-                <button key={s.id} type="button" disabled={!canOpen(s.id)} aria-current={step === s.id ? 'step' : undefined}
+                <button key={s.id} type="button" disabled={!canOpen(s.id) || !reached(s.id)} aria-current={step === s.id ? 'step' : undefined}
                   className={`mi ${step === s.id ? 'on' : ''} ${done ? 'done' : ''}`} onClick={() => setStep(s.id)}>
                   <i>{done ? '✓' : i + 1}</i><span>{s.label}</span>
                 </button>
@@ -988,7 +1006,7 @@ export default function App() {
               {shown.map((s, i) => {
                 const done = doneMark(s.id) && step !== s.id;
                 return (
-                  <button key={s.id} type="button" disabled={!canOpen(s.id)} aria-current={step === s.id ? 'step' : undefined}
+                  <button key={s.id} type="button" disabled={!canOpen(s.id) || !reached(s.id)} aria-current={step === s.id ? 'step' : undefined}
                     className={`tile ${step === s.id ? 'on' : ''} ${done ? 'done' : ''}`} onClick={() => setStep(s.id)}>
                     {done && <span className="ck">✓</span>}<span className="ti">{TILE_IC[s.id]}</span>{i + 1}. {s.label}
                   </button>
@@ -1025,7 +1043,7 @@ export default function App() {
             )}
             {adm && <Nav next={() => {
               if (step1Errors.length) { setShowErr(true); setTimeout(() => { const el = document.querySelector('.main .alert.bad'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 30); return; }
-              setShowErr(false); setTest(initialTest()); setResults(null); setCur(''); setSmdCodes([]); setStep('test');
+              setShowErr(false); reachAt.current = 0; setTest(initialTest()); setResults(null); setCur(''); setSmdCodes([]); setStep('test');
             }} />}
           </section>
         )}
@@ -1072,13 +1090,15 @@ export default function App() {
 
         {step === 'labs' && curP && (
           <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={general(labsOf(curP))} labsAt={(s) => general(labsAt(curP, s))} adjustLabs={(how, v, keys) => adjustAllLabs(curP, how, v, keys)} setLabCap={(k, v) => setAllLabCap(curP, k, v)} adjustTime={(s, how, v, keys) => adjustTimeLabs(curP, s, how, v, keys)} setTimeCap={(s, k, v) => setTimeLabCap(curP, s, k, v)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
-            back={() => setStep('mode')} next={() => (offlineNeeded ? setStep('rooms') : prepare())} label={offlineNeeded ? 'Continue' : 'Prepare seating'} />
+            back={() => setStep('mode')} next={() => setStep('rooms')} label="Continue"
+            pickBar={<PickBar mode={(curP.pick || {}).labs} what="labs" none={!labsNeeded} auto={() => pickAll(curP, 'labs')} self={() => selfPick(curP, 'labs')} />} />
         )}
 
         {step === 'rooms' && curP && (
           <RoomStep scene={<Scene kind="rooms" n={roomScene.n} fill={roomScene.fill} />} p={curP} idx={curIdx} settings={settings} setSettings={setSettings} setSlot={setSlot} planOf={planOf}
             roomsOn={general(roomsOf(curP))} labsOn={general(labsOf(curP))} adjustLabs={(how, v, keys) => adjustAllLabs(curP, how, v, keys)} setLabCap={(k, v) => setAllLabCap(curP, k, v)} girlsOf={(s) => girlsOf(curP, s)} topBlds={(s) => groupTop(curP, s, topBldsOf)} onRoomFile={onRoomFile} adjustCap={(...a) => adjustCap(curP, ...a)} setRoomCap={(...a) => setRoomCap(curP, ...a)}
-            back={() => setStep(labsNeeded ? 'labs' : 'mode')} next={prepare} label="Prepare seating" />
+            back={() => setStep('labs')} next={prepare} label="Prepare seating"
+            pickBar={<PickBar mode={(curP.pick || {}).buildings} what="buildings" none={!offlineNeeded} auto={() => pickAll(curP, 'buildings')} self={() => selfPick(curP, 'buildings')} />} />
         )}
 
         {step === 'systems' && isMdt && (
@@ -1091,7 +1111,7 @@ export default function App() {
             <SmdCodes batches={smdBatches} codes={smdCodes} setCodes={setSmdCodes} />
             {smdMissing.length > 0 && <p className="small bad">{pl(smdMissing.length, 'batch')} still without a paper code: {smdMissing.slice(0, 12).join(', ')}{smdMissing.length > 12 ? ', …' : ''}.</p>}
             {smdNoName && <p className="small bad">Give every paper code a name.</p>}
-            <Nav back={() => setStep(isMdt ? 'systems' : isRpt ? 'mode' : offlineNeeded ? 'rooms' : 'labs')} next={() => setStep('result')} nextOk={!smdMissing.length && !smdNoName} nextLabel="Continue to seating"
+            <Nav back={() => setStep(isMdt ? 'systems' : 'rooms')} next={() => setStep('result')} nextOk={!smdMissing.length && !smdNoName} nextLabel="Continue to seating"
               hint={smdMissing.length || smdNoName ? 'Every batch needs a paper code' : ''} />
           </section>
         )}
@@ -1241,6 +1261,22 @@ function FileCard({ title, hint, loaded, onFile, onRemove, template, download, b
         {template ? <button type="button" className="tpl" onClick={template}>{Ico.down}Template</button> : <span />}
         {loaded && onRemove ? <button type="button" className="iconbtn danger" onClick={onRemove} aria-label={`Remove the ${title.toLowerCase()}`} title={`Remove the ${title.toLowerCase()}`}>{Ico.bin}</button> : <span />}
       </div>
+    </div>
+  );
+}
+
+// "Pick for me" or "I'll pick" (operator, 17 Dec 2026): nothing is picked until the operator chooses; after "Pick for me"
+// the picks can still be changed by hand
+function PickBar({ mode, what, none, auto, self }) {
+  if (none) return null;
+  return (
+    <div className="card slotcard pickbar">
+      <b>How to pick the {what}?</b>
+      <div className="seg" role="group" aria-label={`Pick the ${what}`}>
+        <button className={mode === 'auto' ? 'on' : ''} onClick={auto}>Pick for me</button>
+        <button className={mode === 'self' ? 'on' : ''} onClick={self}>I'll pick</button>
+      </div>
+      <p className="muted small">{mode === 'auto' ? `Picked for you in the building fill order. Tick or untick ${what} below to change them. Press "Pick for me" again to pick afresh.` : mode === 'self' ? `Tick the ${what} for each time below.` : `Choose one: the app picks the ${what} for you (you can change them after), or you tick them yourself.`}</p>
     </div>
   );
 }
@@ -2123,7 +2159,7 @@ function BigLine({ left, placed, empty, what, more }) {
 }
 
 // One card for the whole test (all its papers share one seating); a change applies to every paper of the test
-function LabStep({ scene = null, p, idx, labsOn, labsAt = () => labsOn, adjustTime = null, setTimeCap = null, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], adjustLabs, setLabCap, back, next, label }) {
+function LabStep({ pickBar = null, scene = null, p, idx, labsOn, labsAt = () => labsOn, adjustTime = null, setTimeCap = null, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], adjustLabs, setLabCap, back, next, label }) {
   const setSlot = (pp, sid, patch) => setOne(pp, planOf({ id: sid }).ids || [sid], patch);
   const slots = p.slots.filter((s) => s.batches.length && planOf(s).first === s.id && planOf(s).c.online > 0);
   const groups = {};
@@ -2132,6 +2168,8 @@ function LabStep({ scene = null, p, idx, labsOn, labsAt = () => labsOn, adjustTi
   return (
     <section>
       {scene}
+      {pickBar}
+      {!slots.length && <div className="card slotcard"><p className="muted">No students sit online in this test: nothing to pick here. Continue.</p></div>}
       {adjustLabs && slots.length > 1 && <div className="card slotcard"><LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} title="Change lab seats for all times together" /></div>}
       {slots.map((s) => {
         const lo = labsAt(s);
@@ -2197,7 +2235,7 @@ function LabStep({ scene = null, p, idx, labsOn, labsAt = () => labsOn, adjustTi
   );
 }
 
-function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne, planOf, roomsOn, labsOn = [], girlsOf, topBlds: topBldsFor = () => [], onRoomFile, adjustCap, setRoomCap, adjustLabs, setLabCap, back, next, label }) {
+function RoomStep({ pickBar = null, scene = null, p, idx, settings, setSettings, setSlot: setOne, planOf, roomsOn, labsOn = [], girlsOf, topBlds: topBldsFor = () => [], onRoomFile, adjustCap, setRoomCap, adjustLabs, setLabCap, back, next, label }) {
   const setSlot = (pp, sid, patch) => setOne(pp, planOf({ id: sid }).ids || [sid], patch);
   const editRoom = (kind, i, patch) => setSettings((s) => ({ ...s, [kind]: s[kind].map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
   const move = (i, d) => setSettings((s) => {
@@ -2212,6 +2250,8 @@ function RoomStep({ scene = null, p, idx, settings, setSettings, setSlot: setOne
   return (
     <section>
       {scene}
+      {pickBar}
+      {!slots.length && <div className="card slotcard"><p className="muted">No students sit offline in this test: nothing to pick here. Prepare the seating.</p></div>}
       {slots.map((s) => {
         const pl0 = planOf(s);
         const need = pl0.offNeed;
