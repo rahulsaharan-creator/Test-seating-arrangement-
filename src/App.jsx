@@ -297,6 +297,12 @@ export default function App() {
   // base keeps the original capacity, shown in the Excel file. Other tests always start from the original room list.
   const withCap = (list, m) => (m ? list.map((r) => (m[roomKey(r)] != null ? { ...r, base: Number(r.capacity), capacity: Math.max(0, Number(m[roomKey(r)]) || 0) } : r)) : list);
   const labsOf = (p) => withCap(labsOn, { ...pinCap, ...((p && p.labCap) || {}) });
+  // Lab seats for ONE time only (operator, 17 Dec 2026): RPT keeps them on the test (p.rpt.capAt[time index]), PRT on
+  // the paper's time (s.labCap). They win over the seats changed for all times (p.labCap).
+  const timeIdx = (s) => { const m = /-t(\d+)$/.exec(String((s && s.id) || '')); return m ? Number(m[1]) : null; };
+  const timeCapOf = (p, s) => { if (!p || !s) return {}; if (p.rpt && (test.kind || 'PRT') === 'RPT') { const k = timeIdx(s); return k == null ? {} : ((p.rpt.capAt || {})[k] || {}); } return s.labCap || {}; };
+  const labsAt = (p, s) => withCap(labsOn, { ...pinCap, ...((p && p.labCap) || {}), ...timeCapOf(p, s) });
+  const seatsAtOf = (p) => ((p.rpt && p.rpt.times) || []).map((_, k) => sumSeats(general(withCap(labsOn, { ...pinCap, ...(p.labCap || {}), ...((p.rpt.capAt || {})[k] || {}) }))));
   const roomsOf = (p) => withCap(roomsOn, { ...pinCap, ...((p && p.cap) || {}) });
   // Until the operator picks labs and buildings for a time slot, every lab and every building in use counts for the estimate
   // Rooms and labs kept for monitoring or due fee students are always part of the seating (and of every seat count),
@@ -337,9 +343,9 @@ export default function App() {
   // A time that overlaps the special batches' own seating never counts (or uses) their blocked labs and rooms
   const blockedFor = (s, p) => (p && !s.top ? blockedAt(p, [s]) : null);
   const notBlocked = (s, p, list) => { const b = blockedFor(s, p); return b ? list.filter((r) => !b.has(roomKey(r))) : list; };
-  const slotLabs = (s, p) => notBlocked(s, p, s.labs ? labsOf(p).filter((l) => s.labs.includes(roomKey(l)) || pinKeys.has(roomKey(l)) || topLabsOf(p, s).includes(roomKey(l))) : labsOf(p));
+  const slotLabs = (s, p) => notBlocked(s, p, s.labs ? labsAt(p, s).filter((l) => s.labs.includes(roomKey(l)) || pinKeys.has(roomKey(l)) || topLabsOf(p, s).includes(roomKey(l))) : labsAt(p, s));
   // Labs used for offline students (Offline seating step): never a lab the same test uses for online students
-  const slotOffLabs = (s, p) => { const on = new Set(slotLabs(s, p).map(roomKey)); const offTop = new Set(topOffLabsOf(p, s)); return labsOf(p).filter((l) => ((s.labs && (s.offLabs || []).includes(roomKey(l))) || offTop.has(roomKey(l))) && !on.has(roomKey(l))); };
+  const slotOffLabs = (s, p) => { const on = new Set(slotLabs(s, p).map(roomKey)); const offTop = new Set(topOffLabsOf(p, s)); return labsAt(p, s).filter((l) => ((s.labs && (s.offLabs || []).includes(roomKey(l))) || offTop.has(roomKey(l))) && !on.has(roomKey(l))); };
   const slotBuildings = (s) => s.buildings || settings.buildingsOn;
   const slotRooms = (s, p) => notBlocked(s, p, roomsOf(p)).filter((r) => (slotBuildings(s).includes(r.building) && !s.roomsOff.includes(roomKey(r))) || pinKeys.has(roomKey(r)) || topBldsOf(p, s).includes(r.building));
   const sumSeats = (list) => list.reduce((a, r) => a + Number(r.capacity || 0), 0);
@@ -488,7 +494,7 @@ export default function App() {
     const roomSeats = freeOf(x.rooms, 'rooms');
     // RPT time: the same lab seats the test card shows (all labs less the seats the special batches use at that time)
     const tk = isRpt && x.p.rpt && !x.used.some((s) => s.top) ? Number(String(x.s.id).split('-t').pop()) : NaN;
-    if (!Number.isNaN(tk)) { const sep = topSepOf(x.p, x.p.rpt, phases, general(labsOf(x.p))); labSeats = sumSeats(general(labsOf(x.p))) - ((sep && sep.reserve[tk]) || 0); }
+    if (!Number.isNaN(tk)) { const sep = topSepOf(x.p, x.p.rpt, phases, general(labsOf(x.p))); labSeats = (seatsAtOf(x.p)[tk] ?? sumSeats(general(labsOf(x.p)))) - ((sep && sep.reserve[tk]) || 0); }
     const top = x.used.find((s) => s.top);
     return { ...seatSummary({ ...x.c, labSeats: Math.max(0, labSeats), roomSeats }), start: x.w.start, end: x.w.end, two: x.used.some((s) => s.two), sh: [...new Map(x.shifts.map((a) => [`${a.start}-${a.end}`, a])).values()].sort((a, b) => mins(a.start) - mins(b.start)),
       label: `${papers.length > 1 ? `${(x.p.name || '').trim() || `Test ${papers.indexOf(x.p) + 1}`} · ` : ''}${top ? `★ Special: ${top.batches.join(', ')}` : x.used.map((s) => slotName(x.p, s)).join(' + ')}`, top: !!top,
@@ -525,6 +531,31 @@ export default function App() {
     for (const l of use) m[roomKey(l)] = how === 'pct' ? pctOf(l, v) : Math.max(0, cur(l) + Math.trunc(v));
   });
   const setLabCap = (p, k, v) => setCaps(p.id, 'labCap', labsOn, (m) => { m[k] = Math.max(0, Number(v) || 0); });
+  // all times together: the test's lab seats, and the one-time changes of those labs are dropped
+  const clearTimeCaps = (p, keys) => setTest((t) => ({ ...t, papers: t.papers.map((x) => {
+    if (x.id !== p.id) return x;
+    const drop = (m) => Object.fromEntries(Object.entries(m || {}).filter(([k]) => keys && !keys.includes(k)));
+    return { ...x, rpt: x.rpt ? { ...x.rpt, capAt: Object.fromEntries(Object.entries(x.rpt.capAt || {}).map(([i, m]) => [i, drop(m)])) } : x.rpt, slots: x.slots.map((s) => (s.labCap ? { ...s, labCap: drop(s.labCap) } : s)) };
+  }) }));
+  const adjustAllLabs = (p, how, v, keys = null) => { adjustLabs(p, how, v, keys); clearTimeCaps(p, keys || labsOn.map(roomKey)); };
+  const setAllLabCap = (p, k, v) => { setLabCap(p, k, v); clearTimeCaps(p, [k]); };
+  // one time only: % of the normal seats, or seats added to what the lab has at that time; same as all times = dropped
+  const saveTimeCap = (p, s, m) => {
+    const k = timeIdx(s);
+    if (p.rpt && (test.kind || 'PRT') === 'RPT' && k != null) setTest((t) => ({ ...t, papers: t.papers.map((x) => (x.id !== p.id ? x : { ...x, done: false, rpt: { ...x.rpt, capAt: { ...(x.rpt.capAt || {}), [k]: m } } })) }));
+    else setSlot(p, s.id, { labCap: m });
+  };
+  const adjustTimeLabs = (p, s, how, v, keys = null) => {
+    const all = labsOf(p), m = { ...timeCapOf(p, s) };
+    for (const l of keys ? all.filter((x) => keys.includes(roomKey(x))) : all) {
+      const k = roomKey(l);
+      if (how === 'reset') delete m[k];
+      else m[k] = how === 'pct' ? pctOf({ capacity: l.base ?? l.capacity }, v) : Math.max(0, (m[k] ?? Number(l.capacity)) + Math.trunc(v));
+    }
+    for (const l of all) if (m[roomKey(l)] != null && Number(m[roomKey(l)]) === Number(l.capacity)) delete m[roomKey(l)];
+    saveTimeCap(p, s, m);
+  };
+  const setTimeLabCap = (p, s, k, v) => { const m = { ...timeCapOf(p, s), [k]: Math.max(0, Number(v) || 0) }; const l = labsOf(p).find((x) => roomKey(x) === k); if (l && Number(l.capacity) === m[k]) delete m[k]; saveTimeCap(p, s, m); };
   const labSeats = sumSeats(labsOn);
   // seats the test's students can use: rooms and labs kept for monitoring / due fee students are left out
   const labSeatsOf = (p) => sumSeats(general(labsOf(p)));
@@ -710,10 +741,12 @@ export default function App() {
     const topRows = used.filter((s) => s.top && s.rows).flatMap((s) => s.rows.map((x) => ({ batches: [x.batch], labs: x.labs, blds: x.blds, only: !x.share })));
     const groupPins = (topRows.length ? topRows : isRpt ? specGroups(p) : used.flatMap((s) => specGroups(p, s))).map((g, gi) => ({ name: `Special group ${gi + 1}`, keys: [...(g.labs || []), ...settings.rooms.filter((r) => (g.blds || []).includes(r.building)).map(roomKey)],
       rolls: g.batches.flatMap((b) => (studentsByBatch[b] || []).map((x) => x.Roll_Number)).filter((r) => !flags[r]), only: !!g.only }));
+    const tcap = {}; // seats changed for one time: a seating over several times takes the lowest
+    for (const s of used) for (const [k, v] of Object.entries(timeCapOf(p, s))) tcap[k] = tcap[k] == null ? Number(v) : Math.min(tcap[k], Number(v));
     const cfg = {
       rooms: [...withCap(settings.rooms, { ...pinCap, ...(p.cap || {}) }).map((r) => ({ ...r, enabled: !!r.enabled && roomKeys.has(roomKey(r)) })),
-        ...withCap(settings.labs, { ...pinCap, ...(p.labCap || {}) }).filter((l) => offKeys.has(roomKey(l))).map((l) => ({ ...l, enabled: !!l.enabled }))],
-      labs: withCap(settings.labs, { ...pinCap, ...(p.labCap || {}) }).map((l) => ({ ...l, enabled: !!l.enabled && labKeys.has(roomKey(l)) && !offKeys.has(roomKey(l)) })),
+        ...withCap(settings.labs, { ...pinCap, ...(p.labCap || {}), ...tcap }).filter((l) => offKeys.has(roomKey(l))).map((l) => ({ ...l, enabled: !!l.enabled }))],
+      labs: withCap(settings.labs, { ...pinCap, ...(p.labCap || {}), ...tcap }).map((l) => ({ ...l, enabled: !!l.enabled && labKeys.has(roomKey(l)) && !offKeys.has(roomKey(l)) })),
       buildingOrder: settings.buildingOrder, girlsOk: settings.girlsOk,
       batchMode, studentMode: studentModeAll, flags: flagsOf(p, used), pins, groupPins, cbOf,
       seatOrder: settings.seatOrder || 'mixed', seatOrder2: settings.seatOrder2 || '', apart: !!settings.apart, seed: seedN, taken,
@@ -1032,19 +1065,19 @@ export default function App() {
         {(step === 'test' || step === 'mode') && (
           <PaperStep key={step} part={step === 'mode' ? 'mode' : 'setup'} scene={step === 'mode' ? <Scene kind="split" online={sceneTotals.online} offline={sceneTotals.offline} /> : <Scene kind="calendar" date={test.date} time={firstSlot && firstSlot.start} />} setupReady={setupReady} goMode={() => setStep('special')} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
             batchMap={batchMap} phaseBatches={phaseBatches} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode}
-            sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'special' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustLabs} setLabCap={setLabCap}
+            sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'special' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustAllLabs} setLabCap={setAllLabCap} seatsAtOf={seatsAtOf} labsAtK={(p, k) => general(labsAt(p, { id: `${p.id}-t${k}` }))} adjustTime={(p, k, how, v, keys) => adjustTimeLabs(p, { id: `${p.id}-t${k}` }, how, v, keys)} setTimeCap={(p, k, key, v) => setTimeLabCap(p, { id: `${p.id}-t${k}` }, key, v)}
             blds={settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b))} girlsRule={settings.girlsLate || { on: null, after: '17:30' }} noCourse={noCourse} roomsOf={(p) => general(roomsOf(p))}
             mdtSetup={isMdt ? <MdtSetup mdt={mdt} setMdt={setMdt} batches={batches} courses={courses} phases={phases} noCourse={noCourse} /> : null} />
         )}
 
         {step === 'labs' && curP && (
-          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={general(labsOf(curP))} adjustLabs={(how, v, keys) => adjustLabs(curP, how, v, keys)} setLabCap={(k, v) => setLabCap(curP, k, v)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
+          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={general(labsOf(curP))} labsAt={(s) => general(labsAt(curP, s))} adjustLabs={(how, v, keys) => adjustAllLabs(curP, how, v, keys)} setLabCap={(k, v) => setAllLabCap(curP, k, v)} adjustTime={(s, how, v, keys) => adjustTimeLabs(curP, s, how, v, keys)} setTimeCap={(s, k, v) => setTimeLabCap(curP, s, k, v)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
             back={() => setStep('mode')} next={() => (offlineNeeded ? setStep('rooms') : prepare())} label={offlineNeeded ? 'Continue' : 'Prepare seating'} />
         )}
 
         {step === 'rooms' && curP && (
           <RoomStep scene={<Scene kind="rooms" n={roomScene.n} fill={roomScene.fill} />} p={curP} idx={curIdx} settings={settings} setSettings={setSettings} setSlot={setSlot} planOf={planOf}
-            roomsOn={general(roomsOf(curP))} labsOn={general(labsOf(curP))} adjustLabs={(how, v, keys) => adjustLabs(curP, how, v, keys)} setLabCap={(k, v) => setLabCap(curP, k, v)} girlsOf={(s) => girlsOf(curP, s)} topBlds={(s) => groupTop(curP, s, topBldsOf)} onRoomFile={onRoomFile} adjustCap={(...a) => adjustCap(curP, ...a)} setRoomCap={(...a) => setRoomCap(curP, ...a)}
+            roomsOn={general(roomsOf(curP))} labsOn={general(labsOf(curP))} adjustLabs={(how, v, keys) => adjustAllLabs(curP, how, v, keys)} setLabCap={(k, v) => setAllLabCap(curP, k, v)} girlsOf={(s) => girlsOf(curP, s)} topBlds={(s) => groupTop(curP, s, topBldsOf)} onRoomFile={onRoomFile} adjustCap={(...a) => adjustCap(curP, ...a)} setRoomCap={(...a) => setRoomCap(curP, ...a)}
             back={() => setStep(labsNeeded ? 'labs' : 'mode')} next={prepare} label="Prepare seating" />
         )}
 
@@ -1223,7 +1256,7 @@ function Nav({ back, next, nextOk = true, nextLabel = 'Continue', hint, children
   );
 }
 
-function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, goMode, goTest, test, setTest, setPaper, setSlot, courses, phases, ownerOf, slotOf, phaseBatches, studentsByBatch, studentMode, setStudentMode, sumSlot, paperOk, specMissOf = () => [], start, back, labSeatsOf, labsOf, adjustLabs, setLabCap, blds, girlsRule, noCourse, roomsOf }) {
+function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, goMode, goTest, test, setTest, setPaper, setSlot, courses, phases, ownerOf, slotOf, phaseBatches, studentsByBatch, studentMode, setStudentMode, sumSlot, paperOk, specMissOf = () => [], start, back, labSeatsOf, labsOf, adjustLabs, setLabCap, seatsAtOf = () => [], labsAtK = (p) => labsOf(p), adjustTime = null, setTimeCap = null, blds, girlsRule, noCourse, roomsOf }) {
   const topOf = (p) => new Set(p.top || []);
   const setTopOf = (p) => (fn) => setPaper(p.id, { top: [...fn(new Set(p.top || []))] });
   const addPaper = () => setTest({ ...test, papers: [...test.papers, newPaper()] });
@@ -1235,7 +1268,7 @@ function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, 
   };
   const cardOf = (p, i) => (kind === 'RPT' ? (
     <RptCard key={p.id} part={part} p={p} i={i} n={test.papers.length} setPaper={setPaper} remove={() => removePaper(p.id)} courses={courses} phases={phases} sumSlot={sumSlot} ok={paperOk(p) && !specMissOf(p).length} specMiss={specMissOf(p)} start={() => start(p)} top={topOf(p)} setTop={setTopOf(p)} blds={blds} noCourse={noCourse} rooms={roomsOf(p)} nOf={(b) => (studentsByBatch[b] || []).length}
-      labSeats={labSeatsOf(p)} labsOn={labsOf(p)} adjustLabs={(how, v, keys) => adjustLabs(p, how, v, keys)} setLabCap={(k, v) => setLabCap(p, k, v)}
+      labSeats={labSeatsOf(p)} seatsAt={seatsAtOf(p)} labsAtK={(k) => labsAtK(p, k)} adjustTime={adjustTime && ((k, how, v, keys) => adjustTime(p, k, how, v, keys))} setTimeCap={setTimeCap && ((k, key, v) => setTimeCap(p, k, key, v))} labsOn={labsOf(p)} adjustLabs={(how, v, keys) => adjustLabs(p, how, v, keys)} setLabCap={(k, v) => setLabCap(p, k, v)}
       swapCtx={{ rule: girlsRule, studentsOf: (b) => (studentsByBatch[b] || []).map((x) => ({ roll: x.Roll_Number, girl: isGirl(x) })) }} />
   ) : (
     <PaperCard key={p.id} part={part} p={p} i={i} n={test.papers.length} setPaper={setPaper} setSlot={setSlot} remove={() => removePaper(p.id)}
@@ -1445,7 +1478,10 @@ export function rptSlots(p, r, phases, cap, labsOn = [], ctx = null) {
 // pins and outs are kept by time number: removing time k drops its entry and moves the later ones up
 const dropTime = (m, k) => Object.fromEntries(Object.entries(m || {}).filter(([i]) => Number(i) !== k).map(([i, v]) => [Number(i) > k ? Number(i) - 1 : Number(i), v]));
 
-function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, sumSlot, ok, start, top, setTop, labSeats, labsOn, adjustLabs, setLabCap, blds, swapCtx = null, noCourse, rooms = [], nOf = () => 0 }) {
+function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, sumSlot, ok, start, top, setTop, labSeats: seatsAll, seatsAt = [], labsAtK = () => labsOn, adjustTime = null, setTimeCap = null, labsOn, adjustLabs, setLabCap, blds, swapCtx = null, noCourse, rooms = [], nOf = () => 0 }) {
+  // lab seats of each time (one time can be changed on its own); one number when every time has the same seats
+  const labSeats = seatsAt.length && seatsAt.some((x) => x !== seatsAll) ? seatsAt : seatsAll;
+  const seatsK = (k) => (Array.isArray(labSeats) ? Number(labSeats[k] ?? seatsAll) : labSeats);
   const r = p.rpt || rptDefault();
   const apply = (patch, extra = {}) => { const nr = { ...r, ...patch }; const np = { ...p, ...extra, rpt: nr }; setPaper(p.id, { ...extra, rpt: nr, slots: rptSlots(np, nr, phases, labSeats, labsOn, swapCtx) }); };
   // Lab seats changed (or a new admission list): spread the batches again
@@ -1453,7 +1489,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
     if (!r.phases.length || !r.mode) return;
     const ns = rptSlots(p, r, phases, labSeats, labsOn, swapCtx);
     if (JSON.stringify(ns) !== JSON.stringify(p.slots)) setPaper(p.id, { slots: ns });
-  }, [labSeats, phases, JSON.stringify(swapCtx && swapCtx.rule), JSON.stringify(p.top || []), JSON.stringify(p.topSep || null)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(labSeats), phases, JSON.stringify(swapCtx && swapCtx.rule), JSON.stringify(p.top || []), JSON.stringify(p.topSep || null)]); // eslint-disable-line react-hooks/exhaustive-deps
   const mine = phases.filter((g) => p.courses.includes(g.course));
   const toggleCourse = (c) => {
     const cs = toggleIn(p.courses, c);
@@ -1467,7 +1503,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
     const st = hhmm(mins(r.two ? last.s2.end : last.end) + 30), len = mins(last.end) - mins(last.start);
     apply({ times: [...r.times, r.two ? { start: st, end: hhmm(mins(st) + len), s2: { start: hhmm(mins(st) + len + 60), end: hhmm(mins(st) + 2 * len + 60) } } : { start: st, end: hhmm(mins(st) + len) }] });
   };
-  const removeTime = (k) => apply({ times: r.times.filter((_, j) => j !== k), pins: dropTime(r.pins, k), outs: dropTime(r.outs, k) });
+  const removeTime = (k) => apply({ times: r.times.filter((_, j) => j !== k), pins: dropTime(r.pins, k), outs: dropTime(r.outs, k), capAt: dropTime(r.capAt, k) });
   // Take a batch out of a time (it moves on to the next times), or put a whole batch at a time
   const takeOut = (k, b) => {
     const pins = r.pins || {}, outs = r.outs || {};
@@ -1530,7 +1566,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
         </div>
       )}
       {part === 'mode' && r.phases.length > 0 && r.mode && r.mode !== 'Offline' && (
-        <LabSeats labSeats={labSeats} labsOn={labsOn} adjustLabs={adjustLabs} setLabCap={setLabCap} />
+        <LabSeats labSeats={seatsAll} labsOn={labsOn} adjustLabs={adjustLabs} setLabCap={setLabCap} n={r.times.length} />
       )}
       {part === 'mode' && r.phases.length > 0 && r.mode && (
         <div className="q">
@@ -1545,7 +1581,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
           {manual && <p className="small">You moved batches by hand. <button className="link" onClick={() => apply({ pins: {}, outs: {} })}>Undo my changes</button></p>}
           {r.times.map((t, k) => {
             const s = p.slots.find((x) => x.id === `${p.id}-t${k}`);
-            const over = byLabs && s ? count(s) + kept(k) - labSeats : 0;
+            const over = byLabs && s ? count(s) + kept(k) - seatsK(k) : 0;
             const here = new Set(s ? s.batches.filter((b) => !(s.parts && s.parts[b])) : []);
             return (
               <div className="rpt-time" key={k}>
@@ -1553,7 +1589,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
                 {r.two && <TimeRow label="Shift 2" value={t.s2} onChange={(v) => setTime(k, { s2: v })} />}
                 {s ? (
                   <>
-                    <p className="rpt-batches"><b>{pl(count(s), 'student')}</b>{byLabs ? ` of ${labSeats - kept(k)} lab seats${kept(k) ? ` (${kept(k)} blocked for special batches)` : ''}` : ''} · {pl(s.batches.length, 'batch')}{late.has(k) ? ' · no girls' : s.batches.some((b) => info[b]?.girls > 0) ? ' · has girls' : ''}</p>
+                    <p className="rpt-batches"><b>{pl(count(s), 'student')}</b>{byLabs ? ` of ${seatsK(k) - kept(k)} lab seats${seatsK(k) !== seatsAll ? ' (changed for this time)' : ''}${kept(k) ? ` (${kept(k)} blocked for special batches)` : ''}` : ''} · {pl(s.batches.length, 'batch')}{late.has(k) ? ' · no girls' : s.batches.some((b) => info[b]?.girls > 0) ? ' · has girls' : ''}</p>
                     {s.swap && s.swap.girls > 0 && <GirlsMoved sw={s.swap} cutoff={cutoff} donor={r.donor || ''} pick={(b) => apply({ donor: b })} />}
                     {s.swap && s.swap.left > 0 && <p className="small bad">{pl(s.swap.left, 'girl')} still at this time: not enough boys at the earlier times to swap with. Add another earlier time or move a batch.</p>}
                     <div className="chips">
@@ -1572,7 +1608,8 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
                     </div>
                     
                     {over > 0 && <p className="small bad">{pl(over, 'student')} more than the lab seats (batches added by hand). Add lab seats, or take a batch out.</p>}
-                    <SeatBoard s={(() => { const x = sumSlot(p, s); return seatSummary({ online: x.online, offline: x.offline - x.overflow, labSeats: labSeats - kept(k), roomSeats: x.offlineSeats }); })()} mode={r.mode} />
+                    <SeatBoard s={(() => { const x = sumSlot(p, s); return seatSummary({ online: x.online, offline: x.offline - x.overflow, labSeats: seatsK(k) - kept(k), roomSeats: x.offlineSeats }); })()} mode={r.mode} />
+                    {byLabs && adjustTime && <details className="fold inner"><summary className="small">Change lab seats for time {k + 1} only{seatsK(k) !== seatsAll ? ` · ${seatsK(k)} seats now` : ''}</summary><LabCapTool labs={labsAtK(k)} adjust={(how, v, keys) => adjustTime(k, how, v, keys)} setOne={(key, v) => setTimeCap(k, key, v)} title={`Lab seats at time ${k + 1} only`} /></details>}
                   </>
                 ) : <p className="muted small">No other batches at this time.</p>}
                 {sep && sep.slots.filter((t) => t.over.includes(k)).map((t) => <p key={t.batches.join()} className="small topnote">★ {t.batches.join(', ')} sit{t.batches.length === 1 ? 's' : ''} at {t.start} to {t.end}{t.two && t.s2 ? ` and ${t.s2.start} to ${t.s2.end}` : ''} in {[...t.labs.map((x) => x.replace('|', ' · ')), ...t.blds].join(', ')}: {shiftKey(shiftsOfTime(r, r.times[k])) !== shiftKey(rowShifts(t)) ? 'closed to this time (less than 30 minutes between the papers)' : t.rows.every((x) => x.share) ? 'their empty seats are used by this time' : t.rows.some((x) => x.share) ? 'partly kept for them' : 'kept for them only, this time uses the other labs and rooms'}.</p>)}
@@ -1743,13 +1780,14 @@ function AddBatch({ groups, skip, onAdd, label }) {
 }
 
 // Lab seats for an RPT test: the total at one time, and a way to raise (or lower) them in the labs the operator picks
-function LabSeats({ labSeats, labsOn, adjustLabs, setLabCap }) {
+function LabSeats({ labSeats, labsOn, adjustLabs, setLabCap, n = 1 }) {
   const base = labsOn.reduce((a, l) => a + Number(l.base ?? l.capacity), 0);
   return (
     <div className="q">
       <b className="q-l">4. Lab seats</b>
       <p className="small"><b>{labSeats} lab seats</b> at one time in {pl(labsOn.length, 'lab')}{labSeats !== base ? ` (normally ${base}; changed for this test only)` : ''}.{!labsOn.length ? ' No labs in the room list: upload it on step 1.' : ''}</p>
-      <LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} />
+      <LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} title={n > 1 ? `Change lab seats for all ${n} times together` : undefined} />
+      {n > 1 && <p className="muted small">To change one time only, open "Change lab seats for time N only" under that time. A change here for all times replaces the one-time changes of those labs.</p>}
     </div>
   );
 }
@@ -2085,7 +2123,7 @@ function BigLine({ left, placed, empty, what, more }) {
 }
 
 // One card for the whole test (all its papers share one seating); a change applies to every paper of the test
-function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], adjustLabs, setLabCap, back, next, label }) {
+function LabStep({ scene = null, p, idx, labsOn, labsAt = () => labsOn, adjustTime = null, setTimeCap = null, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], adjustLabs, setLabCap, back, next, label }) {
   const setSlot = (pp, sid, patch) => setOne(pp, planOf({ id: sid }).ids || [sid], patch);
   const slots = p.slots.filter((s) => s.batches.length && planOf(s).first === s.id && planOf(s).c.online > 0);
   const groups = {};
@@ -2094,14 +2132,18 @@ function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf,
   return (
     <section>
       {scene}
+      {adjustLabs && slots.length > 1 && <div className="card slotcard"><LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} title="Change lab seats for all times together" /></div>}
       {slots.map((s) => {
+        const lo = labsAt(s);
+        const groups = {};
+        for (const l of lo) (groups[l.building] ||= []).push(l);
         const need = planOf(s).c.online;
         const mine = p.slots.filter((x) => (planOf(s).ids || []).includes(x.id)).flatMap((x) => x.labs || []);
         const topLabs = topLabsFor(s);
         const sel = new Set([...mine, ...topLabs]);
         const used = planOf(s).taken.labs;
         const free = (l) => Math.max(0, Number(l.capacity) - (used[roomKey(l)]?.filled || 0));
-        const chosen = labsOn.filter((l) => sel.has(roomKey(l))).map((l) => ({ ...l, capacity: free(l) }));
+        const chosen = lo.filter((l) => sel.has(roomKey(l))).map((l) => ({ ...l, capacity: free(l) }));
         const prev = fillPreview(need, chosen, order);
         const fillOf = Object.fromEntries(prev.rooms.map((r) => [roomKey(r), r]));
         const empty = prev.rooms.reduce((a, r) => a + r.empty, 0);
@@ -2114,7 +2156,8 @@ function LabStep({ scene = null, p, idx, labsOn, order, setSlot: setOne, planOf,
             <BigLine left={prev.left} placed={need} empty={empty} what="online" more="Select more labs, or continue and they sit offline." />
             {gi && <GirlsLine g={gi} kind="online" />}
             <p className="muted small"><button className="link" onClick={() => setSlot(p, s.id, { labs: labsOn.map(roomKey) })}>Select all labs</button> · <button className="link" onClick={() => setSlot(p, s.id, { labs: [] })}>Clear</button></p>
-            {adjustLabs && <LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} />}
+            {adjustTime ? <LabCapTool labs={lo} adjust={(how, v, keys) => adjustTime(s, how, v, keys)} setOne={(k, v) => setTimeCap(s, k, v)} title={slots.length > 1 ? 'Change lab seats for this time only' : 'Change lab capacity for this test'} />
+              : adjustLabs && <LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} />}
             {blds.map((b) => {
               const on = groups[b].filter((l) => sel.has(roomKey(l)));
               const seats = on.reduce((a, l) => a + Number(l.capacity), 0);

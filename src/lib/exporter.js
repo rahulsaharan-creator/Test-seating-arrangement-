@@ -71,6 +71,25 @@ function titleRow(ws, row, text, cols, opts) {
 const labelsOf = (meta) => (meta.slots && meta.slots.length
   ? meta.slots.map((s) => (s.label ? `${s.label}: ` : '') + fmtTime(s.start))
   : (meta.shifts || []).map(fmtTime));
+// SMD groups: one per test time ("9:00 AM to 12:00 PM", both shifts when two), seatings at the same time joined,
+// only the rooms and labs with students, buildings in the order they are used
+export function smdTimes(items) {
+  const lbl = (m) => (m.slots && m.slots.length ? m.slots.map((x) => (x.end ? `${fmtTime(x.start)} to ${fmtTime(x.end)}` : fmtTime(x.start))).join(' & ') : (m.shifts || []).map(fmtTime).join(' & ')) || m.paper || 'Test';
+  const map = new Map();
+  for (const it of items) {
+    if (!it.rows.length) continue;
+    const k = lbl(it.meta || {});
+    const g = map.get(k) || { time: k, start: ((it.meta || {}).slots || [])[0]?.start || '', rows: [], rooms: [] };
+    g.rows.push(...it.rows);
+    for (const rm of it.rooms) if (!g.rooms.some((x) => x.building === rm.building && String(x.room) === String(rm.room))) g.rooms.push(rm);
+    map.set(k, g);
+  }
+  const has = (rows, rm) => rows.some((st) => st.Building === rm.building && String(st['Room No.']) === String(rm.room));
+  return [...map.values()].sort((a, b) => String(a.start).localeCompare(String(b.start))).map((g) => {
+    const rooms = g.rooms.filter((rm) => has(g.rows, rm));
+    return { ...g, rooms, blds: [...new Set(rooms.map((x) => x.building))] };
+  });
+}
 const inRoom = (rows, room) => rows.filter((s) => s.Building === room.building && String(s['Room No.']) === String(room.room));
 
 /** One paper's workbook. meta: { title, dateISO, slots: [{ label, start, end }], batchesLabel, modeLabel } */
@@ -252,33 +271,34 @@ export function buildWorkbookAll(ExcelJS, items, day) {
     ws.pageSetup = { orientation: 'portrait', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: MARGINS };
   }
 
-  // ---------- SMD: count per room by phase, block per building (per paper)
+  // ---------- SMD: time by time (operator, 17 Dec 2026): each test time (e.g. 9:00 AM to 12:00 PM), the labs and rooms
+  // used at that time, building by building, with the students of each paper code; seatings at the same time are joined
   {
     const ws = wb.addWorksheet('SMD');
-    const phases = [...new Set(P.flatMap((p) => p.rows.map((x) => x.CB)))].sort();
+    const phases = [...new Set(P.flatMap((p) => p.rows.map((x) => x.CB)))].filter(Boolean).sort(naturalCompare);
     const ncol = 3 + phases.length;
-    ws.columns = [{ width: 12 }, { width: 11 }, ...phases.map(() => ({ width: 11 })), { width: 13 }];
+    ws.columns = [{ width: 12 }, { width: 12 }, ...phases.map(() => ({ width: 11 })), { width: 12 }];
     let r = 1;
-    for (const p of P) {
-      if (many) titleRow(ws, r++, `${p.name}  |  ${p.shiftLabels.join(' & ')}`, ncol, { bold: true, size: 13, color: C.white, bg: C.navy });
-      const grand = Object.fromEntries(phases.map((x) => [x, 0]));
-      for (const b of [...new Set(p.rooms.map((x) => x.building))]) {
-        titleRow(ws, r++, `🏢  ${b}`, ncol, { bold: true, size: 12, color: C.navy, bg: C.titleFill });
-        head(ws, r++, ['Building', 'Room No.', ...phases, 'Grand Total']);
-        const bt = Object.fromEntries(phases.map((x) => [x, 0]));
-        for (const room of p.rooms.filter((x) => x.building === b)) {
-          const occ = inRoom(p.rows, room);
-          const counts = phases.map((x) => occ.filter((s) => s.CB === x).length);
-          counts.forEach((n, i) => { bt[phases[i]] += n; });
+    for (const g of smdTimes(P.map((p) => ({ meta: p.meta, rows: p.rows, rooms: p.rooms })))) {
+      titleRow(ws, r++, `Time: ${g.time}  ·  ${g.rows.length} students`, ncol, { bold: true, size: 13, color: C.white, bg: C.navy });
+      head(ws, r++, ['Building', 'Room / Lab', ...phases, 'Total']);
+      const grand = phases.map(() => 0);
+      for (const b of g.blds) {
+        const bt = phases.map(() => 0);
+        for (const room of g.rooms.filter((x) => x.building === b)) {
+          const occ = inRoom(g.rows, room);
+          const counts = phases.map((x) => occ.filter((st) => st.CB === x).length);
+          counts.forEach((n, i) => { bt[i] += n; });
           [b, roomVal(room.room), ...counts.map((n) => n || null), occ.length].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c); });
           r++;
         }
-        const btTotal = phases.reduce((a, x) => a + bt[x], 0);
-        [`${b} Total`, null, ...phases.map((x) => bt[x]), btTotal].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c, { bold: true, color: C.navy, bg: C.bTotFill, border: med }); });
-        phases.forEach((x) => { grand[x] += bt[x]; });
-        r += 2;
+        if (g.rooms.filter((x) => x.building === b).length > 1) { // one room: its row is already the building total
+          [`${b} Total`, null, ...bt, bt.reduce((x, y) => x + y, 0)].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c, { bold: true, color: C.navy, bg: C.bTotFill, border: med }); });
+          r++;
+        }
+        bt.forEach((n, i) => { grand[i] += n; });
       }
-      [many ? `${p.name} Total` : 'Grand Total', null, ...phases.map((x) => grand[x]), p.rows.length].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c, { bold: true, size: 11, color: C.navy, bg: C.subFill, border: med }); });
+      ['Time Total', null, ...grand, g.rows.length].forEach((v, j) => { const c = ws.getCell(r, j + 1); c.value = v; style(c, { bold: true, size: 11, color: C.navy, bg: C.subFill, border: med }); });
       r += 3;
     }
   }

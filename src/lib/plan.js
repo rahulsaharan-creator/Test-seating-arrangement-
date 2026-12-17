@@ -144,9 +144,12 @@ export function rptFill({ batches, n, cap = 0, fill = 'labs', noGirlsAt = -1, pi
   const out = (i, b) => (outs[i] || []).includes(b);
   const girlsBlocked = (i, b) => b.girls > 0 && i === noGirlsAt;
   const rem = Object.fromEntries(batches.map((b) => [b.batch, pinnedTo[b.batch] != null ? 0 : b.count]));
-  if (fill === 'labs' && cap > 0) {
+  // cap: lab seats at every time, or a list with the seats of each time (seats changed for one time only)
+  const capAt = (i) => (Array.isArray(cap) ? Number(cap[i] ?? cap[cap.length - 1]) || 0 : cap);
+  if (fill === 'labs' && (Array.isArray(cap) ? cap.some((c) => c > 0) : cap > 0)) {
     for (let i = 0; i < n; i++) {
       const L = lists[i];
+      const cap = capAt(i);
       for (const b of batches) {
         if (L.load >= cap) break;
         if (!rem[b.batch] || out(i, b.batch) || girlsBlocked(i, b)) continue;
