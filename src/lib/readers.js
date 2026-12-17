@@ -1,4 +1,4 @@
-// Read uploaded Excel files (admission list, room list, batch-building list) into plain objects.
+// Read uploaded Excel files (admission list, room list, roll-number list) into plain objects.
 
 const BUILDING_ALIASES = {
   'GP': 'GP', 'M1': 'M1', 'M2': 'M2', 'M3': 'M3', 'M3 OLD': 'M3 Old', 'M3OLD': 'M3 Old', 'M4': 'M4',
@@ -114,26 +114,6 @@ export async function readRooms(ExcelJS, buffer) {
   }
   if (!rooms.length) throw new Error('No rooms found. Expected columns: Building, Room No., Seating Capacity.');
   return { rooms, labs };
-}
-
-// Batch-building file: Building | Floor | Room | Morning | Evening (building cell may be merged)
-export async function readBatchMap(ExcelJS, buffer) {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
-  const ws = wb.worksheets[0];
-  const map = {};
-  let building = null;
-  ws.eachRow((row, n) => {
-    if (n === 1) return;
-    const v = (i) => cellText(row.getCell(i).value);
-    if (v(1)) building = canonBuilding(v(1));
-    [[4, 'Morning'], [5, 'Evening']].forEach(([i, shift]) => {
-      if (!v(i) || !building) return;
-      v(i).split('/').forEach((b) => { map[b.trim()] = { building, room: v(3), shift }; });
-    });
-  });
-  if (!Object.keys(map).length) throw new Error('No batches found. Expected columns: Building, Floor, Room, Morning, Evening.');
-  return map;
 }
 
 // Roll-number list (monitoring, due fee): any sheet; the column headed Roll/Reg, else the first column.

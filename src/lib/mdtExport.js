@@ -25,6 +25,7 @@ export function buildWorkbookMdt(ExcelJS, d) {
   const wb = new ExcelJS.Workbook();
   const two = Number(d.papers) === 2;
   const rows = d.rows.slice().sort(byRoll);
+  const unseated = d.unseated || [];
   const labOrder = byLab(d.labs || []);
 
   // ---- Student_list
@@ -120,10 +121,10 @@ export function buildWorkbookMdt(ExcelJS, d) {
     const band = (text) => { titleRow(ws, r, text, 8, { bold: true, size: 12, color: C.navy, bg: C.titleFill, border: med, align: left }); ws.getRow(r++).height = 21.75; };
     titleRow(ws, r, `${d.title} · Allocation report`, 8, { bold: true, size: 14, color: C.navy, bg: C.titleFill, border: med }); ws.getRow(r++).height = 24; r++;
     band('Summary');
-    for (const [k, v] of [['Students in the test', rows.length + d.unseated.length], ['Seated', rows.length], ['Not seated', d.unseated.length], ...(rep.over.length ? [['Lab slots above working systems', rep.over.length]] : []), ['Batches split over labs or dates', rep.splits.length]]) dataRow(ws, r++, [k, v], { 0: left });
+    for (const [k, v] of [['Students in the test', rows.length + unseated.length], ['Seated', rows.length], ['Not seated', unseated.length], ...(rep.over.length ? [['Lab slots above working systems', rep.over.length]] : []), ['Batches split over labs or dates', rep.splits.length]]) dataRow(ws, r++, [k, v], { 0: left });
     r++;
-    band(`Not seated (${d.unseated.length})`);
-    if (d.unseated.length) { headRow(ws, r++, ['Roll_Number', 'Student_Name', 'Gender', 'Batch', 'Reason']); for (const s of d.unseated.slice().sort(byRoll)) dataRow(ws, r++, [asNum(s.Roll_Number), s.Student_Name, s.Gender, s.Batch, s.Reason], { 1: left, 4: left }); } else dataRow(ws, r++, ['Every student has a seat.'], { 0: left });
+    band(`Not seated (${unseated.length})`);
+    if (unseated.length) { headRow(ws, r++, ['Roll_Number', 'Student_Name', 'Gender', 'Batch', 'Reason']); for (const s of unseated.slice().sort(byRoll)) dataRow(ws, r++, [asNum(s.Roll_Number), s.Student_Name, s.Gender, s.Batch, s.Reason], { 1: left, 4: left }); } else dataRow(ws, r++, ['Every student has a seat.'], { 0: left });
     r++;
     if (rep.over.length) {
       band(`Labs above working systems (${rep.over.length})`);

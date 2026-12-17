@@ -188,7 +188,6 @@ console.log('\nExact seats: no room left half empty');
   ok(r2.assigned.filter((x) => x['Room No.'] === 'LAB1').every((x) => x.Gender === 'M'), 'a no-girls lab used for offline students gets boys only');
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nAll checks passed');
 // Two-layer seat order: roll number, then mixed batches: inside a room no two of one batch side by side
 {
   const people = [...mk(20, 'A', 0, 1), ...mk(20, 'B', 0, 21)];
@@ -199,4 +198,49 @@ console.log(fails ? `\n${fails} FAILED` : '\nAll checks passed');
   ok(orderSeats(people, 'roll', 'none').length === 40, 'No second rule leaves the first rule alone');
 }
 
+
+// 12. Special batch groups (groupPins): own labs / rooms first, "only" keeps others out, overflow sits with everyone else
+{
+  console.log('\n12. Special batch groups (groupPins)');
+  const mk = (n, batch, from) => Array.from({ length: n }, (_, i) => ({ Roll_Number: String(from + i), Student_Name: `S${from + i}`, Gender: 'M', Batch: batch }));
+  const rooms = [{ building: 'A', room: '1', capacity: 20, enabled: true }, { building: 'B', room: '9', capacity: 20, enabled: true }];
+  const top = mk(10, 'TOP', 1), rest = mk(30, 'R', 100);
+  const cfg = (only, list = top) => ({ rooms, labs: [], buildingOrder: ['A', 'B'], groupPins: [{ name: 'TOP', keys: ['B|9'], rolls: list.map((x) => x.Roll_Number), only }], seed: 3 });
+  const cnt = (r, b, bt) => r.assigned.filter((x) => x.Building === b && x.Batch === bt).length;
+  const shared = allocate([...top, ...rest], cfg(false));
+  basic(shared, 40);
+  ok(cnt(shared, 'B', 'TOP') === 10 && cnt(shared, 'A', 'R') === 20 && cnt(shared, 'B', 'R') === 10, 'group in its own room (B 9); others fill A, then the seats left in B 9');
+  const only = allocate([...top, ...rest], cfg(true));
+  ok(cnt(only, 'B', 'TOP') === 10 && cnt(only, 'B', 'R') === 0 && cnt(only, 'A', 'R') === 20, 'a room kept only for one special batch takes nobody else');
+  ok(only.unseated.length === 10 && only.warnings.includes('Classrooms are full: 10 offline students not seated. Switch on more rooms or buildings.'), 'the others who do not fit are not seated, with the warning');
+  const big = mk(25, 'TOP', 1);
+  for (const o of [false, true]) {
+    const r = allocate([...big, ...mk(10, 'R', 100)], cfg(o, big));
+    ok(cnt(r, 'B', 'TOP') === 20 && cnt(r, 'A', 'TOP') === 5 && cnt(r, 'A', 'R') === 10 && !r.unseated.length, `group too big${o ? ' (only)' : ''}: 20 in its room, 5 seated with everyone else`);
+    ok(r.warnings.includes('TOP: 5 offline students did not fit in the labs and rooms picked for them and were seated with everyone else.'), `group too big${o ? ' (only)' : ''}: warning`);
+  }
+  // Online: the group takes its lab; special batch students take lab seats before everyone else; the rest go offline
+  const G = mk(5, 'G', 1), Sp = mk(5, 'S', 50), R = mk(15, 'R', 100);
+  const r = allocate([...G, ...Sp, ...R], { rooms: [{ building: 'A', room: '1', capacity: 20, enabled: true }], labs: [{ building: 'A', room: 'L1', capacity: 10, enabled: true }, { building: 'A', room: 'L2', capacity: 10, enabled: true }],
+    buildingOrder: ['A'], batchMode: { G: 'Online', S: 'Online', R: 'Online' }, flags: Object.fromEntries(Sp.map((x) => [x.Roll_Number, 'Special batch'])),
+    groupPins: [{ name: 'G', keys: ['A|L2'], rolls: G.map((x) => x.Roll_Number) }], seed: 4 });
+  basic(r, 25);
+  ok(r.assigned.filter((x) => x.Batch === 'G').every((x) => x['Room No.'] === 'L2'), 'online group in its own lab (L2)');
+  ok(r.assigned.filter((x) => x.Batch === 'S').every((x) => x.Mode === 'Online'), 'special batch students get lab seats first');
+  ok(r.assigned.filter((x) => x.Mode === 'Offline').length === 5 && r.assigned.filter((x) => x.Mode === 'Offline').every((x) => x.Batch === 'R') && r.movedOffline === 5, 'labs full: 5 of the others seated offline');
+  ok(r.warnings.includes('Labs are full: 5 online students are seated offline.'), 'labs full: warning');
+}
+
+// 13. Brothers and sisters apart inside allocate (config.apart)
+{
+  console.log('\n13. config.apart');
+  const fam = Array.from({ length: 10 }, (_, i) => ({ Roll_Number: String(i + 1), Batch: 'A', Gender: 'M', Father_Name: `F${Math.floor(i / 2)}` }));
+  const run = (apart) => allocate(fam, { rooms: [room('GP', 1, 10)], labs: [], buildingOrder: ['GP'], seatOrder: 'roll', apart, seed: 1 }).assigned.sort((a, b) => a['Seat No.'] - b['Seat No.']);
+  const off = run(false), on = run(true);
+  ok(relativeNeighbours(off) === 5, 'without apart: roll order keeps each pair side by side (5)');
+  ok(relativeNeighbours(on) < relativeNeighbours(off) && relativeNeighbours(on) === relativeNeighbours(keepRelativesApart(off)), `with apart: the room is reordered (${relativeNeighbours(on)} left)`);
+  ok(on.map((s) => s['Seat No.']).join() === '1,2,3,4,5,6,7,8,9,10', 'with apart: seats still 1 to 10');
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nAll checks passed');
 process.exit(fails ? 1 : 0);

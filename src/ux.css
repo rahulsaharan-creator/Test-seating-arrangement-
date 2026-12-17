@@ -1,0 +1,67 @@
+/* Calmer screens (Dec 2026): fewer things on screen at once. Loaded with App.jsx; selectors start with .app.mts so they
+   win over styles.css without !important. */
+
+/* Header: one line (step, date, title). Wide screens use the side menu as the only step list; phones keep the tiles. */
+.app.mts .mtitle { text-transform: none; font-size: 15px; font-weight: 600; color: var(--ink2); margin: 0 0 12px; letter-spacing: 0; }
+@media (min-width: 901px) {
+  .app.mts .tilecard { display: none; }
+}
+
+/* Step change: a short fade only (no slide, no blur), the same animation whichever way the operator goes */
+.app.mts .main.dir-fwd > section, .app.mts .main.dir-back > section { animation: uxFade .15s ease-out both; }
+@keyframes uxFade { from { opacity: 0; } to { opacity: 1; } }
+
+/* Summary panel: plain headings, one line per time that is fine, rules folded */
+.app.mts .shero span, .app.mts .sgrp h4 { text-transform: none; letter-spacing: 0; font-size: 12.5px; }
+.app.mts .stime-ok { padding: 4px 0; }
+.app.mts .stime-ok span { font-size: 12.5px; color: var(--ink2); }
+.app.mts .srules > summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.app.mts .srules > p { margin: 6px 0 0; }
+
+/* File cards: Replace, then the rarely used actions under More */
+.app.mts .fc-act { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.app.mts .fc-stat .fc-extra { display: block; margin-top: 2px; font-size: 12px; }
+.app.mts .fc-more { position: relative; }
+.app.mts .fc-more > summary { list-style: none; cursor: pointer; }
+.app.mts .fc-more > summary::-webkit-details-marker { display: none; }
+.app.mts .fc-more-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: grid; min-width: 170px; background: #fff; border: 1px solid var(--line2); border-radius: 4px; box-shadow: 0 8px 24px -12px rgba(0,0,0,.3); padding: 4px; }
+.app.mts .fc-more-list button { display: flex; align-items: center; gap: 8px; border: 0; background: none; padding: 8px 10px; text-align: left; font-size: 13px; cursor: pointer; border-radius: 3px; color: var(--ink); }
+.app.mts .fc-more-list button:hover { background: var(--card2); }
+.app.mts .fc-more-list button.danger { color: var(--red, #d93025); }
+
+/* Short lead line at the top of a step */
+.app.mts .step-lead { margin: 0 0 10px; }
+
+/* Test & papers: type first, its one-line note; sheet title folded under More options */
+.app.mts .typebar { margin: 8px 0 12px; gap: 10px 16px; }
+.app.mts .moreopts { flex-basis: 100%; }
+.app.mts .moreopts > summary { cursor: pointer; color: var(--muted); }
+.app.mts .moreopts[open] > summary { margin-bottom: 8px; }
+
+/* Folded rows: one line with an Edit link */
+.app.mts .paper-sum, .app.mts .spec-folded { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
+.app.mts .paper-folded .paper-top { margin: 0; }
+.app.mts .batchfold .chips { margin-top: 4px; }
+.app.mts .batchfold .addbatch { margin-top: 10px; }
+.app.mts .seatline { margin: 8px 0 0; color: var(--ink2); }
+.app.mts .rule-sub { display: block; font-style: normal; }
+.app.mts .leftover p { margin: 4px 0; }
+.app.mts .leftover summary { cursor: pointer; }
+
+/* Result page: each seating folds; its head is the summary line */
+.app.mts details.seatblock-fold > summary { list-style: none; cursor: pointer; margin-bottom: 0; position: relative; padding-right: 28px; }
+.app.mts details.seatblock-fold > summary::-webkit-details-marker { display: none; }
+.app.mts details.seatblock-fold > summary::after { content: "+"; position: absolute; right: 4px; top: 50%; margin-top: -10px; font-size: 20px; font-weight: 300; color: var(--muted); line-height: 1; transition: transform .2s ease; }
+.app.mts details.seatblock-fold[open] > summary::after { transform: rotate(45deg); }
+.app.mts details.seatblock-fold[open] > summary { margin-bottom: 8px; }
+.app.mts details.seatblock-fold + details.seatblock-fold { margin-top: 12px; }
+@media print {
+  .app.mts details.seatblock-fold > summary::after { display: none; }
+}
+
+/* Phones and tablets: the summary is a bar at the bottom (closed until tapped), never a full-screen cover */
+@media (max-width: 1100px) {
+  .app.mts .side { top: auto; max-height: none; padding: 0; }
+  /* the sticky Back / Continue bar sits just above the summary bar */
+  .app.mts .with-side .nav, .app.mts .with-side .ctabar { bottom: 60px; }
+}

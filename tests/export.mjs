@@ -26,11 +26,19 @@ ok(p2.assigned.every((s) => !p1.assigned.some((t) => t.Building === s.Building &
 const nb = buildNoticeBoard(ExcelJS, [{ result: p1, meta: meta1 }, { result: p2, meta: meta2 }], { dateISO: '2026-11-15', dayTitle: 'Demo test' });
 let sections = 0; nb.getWorksheet('Notice_Board').eachRow((r) => { if (String(r.getCell(1).value || '').startsWith('Demo - Paper')) sections++; });
 ok(sections === 2, 'one notice board with both papers');
+{
+  let made = true; try { buildNoticeBoard(ExcelJS, [{ result: { assigned: [], usedRooms: [] }, meta: meta1 }], { dateISO: '2026-11-15', dayTitle: 'Demo test' }); } catch { made = false; }
+  ok(made, 'notice board with no students does not fail');
+}
 const all = buildWorkbookAll(ExcelJS, [{ result: p1, meta: { ...meta1, paper: 'Paper 1' } }, { result: p2, meta: { ...meta2, paper: 'Paper 2' } }], { dateISO: '2026-11-15', dayTitle: 'Demo test' });
 const sl2 = all.getWorksheet('Student_list');
 ok(sl2.rowCount - 1 === p1.assigned.length + p2.assigned.length && !sl2.getRow(1).values.includes('Paper') && sl2.getRow(1).values.includes('Paper code') && !sl2.getRow(1).values.includes('CB'), 'one workbook: Student_list has every student, a Paper code column, no Paper or CB column');
 ok(!all.getWorksheet('Room_Layout'), 'no Room_Layout sheet');
-ok(!all.getWorksheet('Seating Arrangement (All)') === !all.worksheets.some(() => [p1, p2].some((p) => p.assigned.some((st) => st.Flag === 'Due fee'))), 'Seating Arrangement (All) only with due fee students');
+ok(!all.getWorksheet('Seating Arrangement (All)'), 'no due fee students: no Seating Arrangement (All) sheet');
+{
+  const due = allocate(mk(30, 'XA1', 1000), { ...cfg, flags: { 1000: 'Due fee' }, pins: {} });
+  ok(due.assigned.some((st) => st.Flag === 'Due fee') && !!buildWorkbook(ExcelJS, due, meta1).getWorksheet('Seating Arrangement (All)'), 'one due fee student: Seating Arrangement (All) sheet');
+}
 ok(all.worksheets.filter((w) => w.name.startsWith('Attendance')).length === 1, 'one workbook: a single Attendance sheet');
 fs.mkdirSync('tests/out', { recursive: true });
 await wb.xlsx.writeFile('tests/out/demo_paper1.xlsx'); await nb.xlsx.writeFile('tests/out/demo_notice_board.xlsx'); await all.xlsx.writeFile('tests/out/demo_all_papers.xlsx');
@@ -62,4 +70,7 @@ await wb.xlsx.writeFile('tests/out/demo_paper1.xlsx'); await nb.xlsx.writeFile('
   const off = seatingLayout([{ Roll_Number: '2', Mode: 'Offline', Building: 'GP', 'Room No.': '4', 'Seat No.': 1, _shifts: ['9:00 AM', '2:00 PM'] }]);
   ok(off.heads.join() === 'Reg. No.,Building,Room No.,Seat No.,Time' && off.cells({ Roll_Number: '2', Building: 'GP', 'Room No.': '4', 'Seat No.': 1, _shifts: ['9:30 AM', '2:00 PM'] })[4] === '9:30AM/2PM', 'offline: building and one time 9:30AM/2PM');
 }
-console.log(fails ? `${fails} FAILED` : 'All export checks passed'); process.exit(fails ? 1 : 0);
+console.log(fails ? `${fails} FAILED` : 'All export checks passed');
+// the file readers have their own checks; they run here so npm test covers them
+if (!fails) await import('./readers.mjs');
+process.exit(fails ? 1 : 0);

@@ -33,8 +33,6 @@ r = rptFill({ batches: B, n: 4, fill: 'equal', noGirlsAt: 3 });
 assert.ok(r.lists.every((l) => Object.keys(l.parts).length === 0));
 assert.ok(!r.lists[3].batches.some((b) => B.find((x) => x.batch === b).girls > 0));
 
-console.log('rpt: all checks passed');
-
 // Labs blocked for top batches at time 2 (30 seats): time 2 takes only the other 20 seats
 r = rptFill({ batches: B, n: 4, cap: 50, reserve: { 1: 30 } });
 assert.equal(r.lists[1].load, 50);
@@ -56,3 +54,4 @@ assert.equal(g.at.reduce((a, t) => a + Object.values(t).flat().length, 0), 8, 'n
 g = girlSwap({ lists: [{ batches: ['A'], parts: {} }, { batches: ['B'], parts: {} }, { batches: ['C'], parts: {} }], late: new Set([2]), studentsOf, donor: 'A' });
 assert.deepEqual(g.donors, [{ batch: 'A', n: 2 }], 'the batch the operator picked goes first');
 console.log('rpt girls rule: ok');
+console.log('rpt: all checks passed');

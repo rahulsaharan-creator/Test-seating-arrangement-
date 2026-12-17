@@ -2,7 +2,7 @@
 import assert from 'node:assert';
 import ExcelJS from 'exceljs';
 import { isGirl } from '../src/lib/engine.js';
-import { allocateMdt } from '../src/lib/multiday.js';
+import { allocateMdt, labLimit } from '../src/lib/multiday.js';
 import { buildWorkbookMdt } from '../src/lib/mdtExport.js';
 
 const labs = [
@@ -42,4 +42,34 @@ assert.ok(both.report.over.length === 0 && both.assigned.some((s) => s.Mode === 
 assert.ok(both.unseated.length > 0, 'too few seats: the rest listed');
 const wb = buildWorkbookMdt(ExcelJS, { rows: r.assigned, unseated: r.unseated, report: r.report, dates, papers: 2, title: 'Demo', batchesLabel: 'AE, BH', labs });
 assert.deepEqual(wb.worksheets.map((w) => w.name), ['Student_list', 'Seating Arrangement', 'Attendance_Paper1', 'Attendance_Paper2', 'SMD', 'Allocation_Report']);
+// noOverflow side by side: the same tight input (one lab, 40 working systems per slot, SP1 special) with and without it
+{
+  const tcfg = { ...cfg, labs: labs.slice(0, 1), dates: ['2026-12-15'], systems: Object.fromEntries(['0600', '1000', '1400', '1730', '0900'].map((s) => [`2026-12-15|${s}|M1|LAB-1`, 40])) };
+  const wide = allocateMdt(students, tcfg), cap = allocateMdt(students, { ...tcfg, noOverflow: true });
+  const pairA = (x) => x.units.find((u) => u.pair === 'A'), spU = (x) => x.units.find((u) => u.kind === 'special');
+  assert.ok(wide.report.over.length > 0 && wide.units.some((u) => u.list.length > u.cap), 'without noOverflow: above working systems');
+  assert.equal(cap.report.over.length, 0, 'with noOverflow: nobody above working systems');
+  assert.ok(cap.units.every((u) => u.list.length <= u.cap), 'with noOverflow: every lab slot seats at most its working systems');
+  const sp = spU(wide).list.length;
+  assert.equal(sp, 30, 'SP1 in the special unit');
+  assert.equal(pairA(wide).cap, 40 - sp, 'pair A: the 2:00 PM working systems less the special seats');
+  assert.equal(pairA(wide).limit, Math.max(40 - sp, labLimit(labs[0]) - sp), 'pair A limit without noOverflow: total systems less the special seats');
+  assert.equal(pairA(cap).limit, pairA(cap).cap, 'pair A limit with noOverflow: its working systems');
+  assert.equal(spU(wide).limit, labLimit(labs[0]), 'special unit limit without noOverflow: total systems');
+  assert.equal(spU(cap).limit, spU(cap).cap, 'special unit limit with noOverflow: its working systems');
+  for (const x of [wide, cap]) {
+    const seats = x.assigned.filter((s) => s.Slot === 'Pair A').map((s) => s['Seat No.']);
+    assert.equal(Math.min(...seats), sp + 1, 'pair A seats start after the special seats');
+    assert.ok(x.unseated.length > 0 && x.unseated.every((s) => s.Reason), 'not seated: each with a reason');
+  }
+  assert.ok(cap.unseated.length > wide.unseated.length, 'with noOverflow more students are left without a seat');
+  // a special batch bigger than its working systems: above them up to total systems, or not seated with noOverflow
+  const big = Array.from({ length: 50 }, (_, i) => ({ Roll_Number: String(9000 + i), Student_Name: 'S', Batch: 'SP9', Gender: 'M' }));
+  const scfg = { ...tcfg, papers: 1, special: ['SP9'] };
+  const sw = allocateMdt(big, scfg), sc = allocateMdt(big, { ...scfg, noOverflow: true });
+  assert.ok(spU(sw).list.length === 50 && !sw.unseated.length, 'special batch above working systems, within total systems');
+  assert.ok(spU(sc).list.length === 40 && sc.unseated.length === 10 && sc.unseated.every((s) => s.Reason === 'Special batch: no seat left at 9:00 AM'), 'noOverflow: special batch held to working systems, the rest not seated with the reason');
+}
+// Excel file without an unseated list does not fail
+assert.ok(buildWorkbookMdt(ExcelJS, { rows: r.assigned, report: r.report, dates, papers: 2, title: 'Demo', batchesLabel: 'AE', labs }).getWorksheet('Allocation_Report'), 'no unseated list: Excel file still built');
 console.log('multiday: all checks passed');

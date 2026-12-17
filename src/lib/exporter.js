@@ -1,5 +1,5 @@
 // Builds the output workbook in the same layout as the 4-Nov example sheet.
-import { naturalCompare, phaseOf } from './engine.js';
+import { naturalCompare } from './engine.js';
 
 const C = {
   navy: 'FF1E3A5F', green: 'FF14532D', brown: 'FF713F12', text: 'FF333333',
@@ -23,7 +23,8 @@ const asNum = (v) => (/^\d+$/.test(String(v)) ? Number(v) : v);
 const roomVal = asNum;
 
 export const fmtTime = (hhmm) => {
-  if (!hhmm) return '';
+  if (!hhmm || typeof hhmm !== 'string') return '';
+  if (/\b(AM|PM)\b/i.test(hhmm)) return hhmm; // already a 12-hour label ('9:00 AM')
   const [h, m] = hhmm.split(':').map(Number);
   const ap = h >= 12 ? 'PM' : 'AM';
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${ap}`;
@@ -72,35 +73,68 @@ const labelsOf = (meta) => (meta.slots && meta.slots.length
   ? meta.slots.map((s) => (s.label ? `${s.label}: ` : '') + fmtTime(s.start))
   : (meta.shifts || []).map(fmtTime));
 // SMD groups: one per test time ("9:00 AM to 12:00 PM", both shifts when two), seatings at the same time joined,
-// only the rooms and labs with students, buildings in the order they are used
+// only the rooms and labs with students, buildings in the order they are used.
+// A multi-day test has no slots or shifts in its meta: each student's own date and times (_date, _shifts, already
+// 12-hour labels like '6:00 AM') make the groups, so different dates and times never share a row.
+const hhmm = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
 export function smdTimes(items) {
   const lbl = (m) => (m.slots && m.slots.length ? m.slots.map((x) => (x.end ? `${fmtTime(x.start)} to ${fmtTime(x.end)}` : fmtTime(x.start))).join(' & ') : (m.shifts || []).map(fmtTime).join(' & ')) || m.paper || 'Test';
   const map = new Map();
+  const add = (k, make, rows, rooms) => {
+    const g = map.get(k) || make();
+    g.rows.push(...rows);
+    for (const rm of rooms) if (!g.rooms.some((x) => x.building === rm.building && String(x.room) === String(rm.room))) g.rooms.push(rm);
+    map.set(k, g);
+  };
   for (const it of items) {
     if (!it.rows.length) continue;
-    const k = lbl(it.meta || {});
-    const sl = ((it.meta || {}).slots || []).length ? it.meta.slots.map((x) => x.start) : ((it.meta || {}).shifts || []);
-    const g = map.get(k) || { time: k, start: sl[0] || '', s1: sl[0] ? fmtTime(sl[0]) : '', s2: sl[1] ? fmtTime(sl[1]) : '', rows: [], rooms: [] };
-    g.rows.push(...it.rows);
-    for (const rm of it.rooms) if (!g.rooms.some((x) => x.building === rm.building && String(x.room) === String(rm.room))) g.rooms.push(rm);
-    map.set(k, g);
+    const meta = it.meta || {};
+    const byRow = !(meta.slots || []).length && !(meta.shifts || []).length;
+    if (byRow) {
+      // per-student date and times (multi-day test); rows without either keep the old single group
+      const parts = new Map();
+      for (const st of it.rows) {
+        const sh = (st._shifts || []).filter(Boolean);
+        const k = st._date || sh.length ? `@${st._date || ''}|${sh.join(' & ')}` : lbl(meta);
+        if (!parts.has(k)) parts.set(k, { sh, date: st._date || '', rows: [] });
+        parts.get(k).rows.push(st);
+      }
+      for (const [k, x] of parts) {
+        const mdt = k.startsWith('@');
+        add(k, () => (mdt
+          ? { time: x.sh.join(' & ') || meta.paper || 'Test', date: x.date, mins: clock(x.sh[0]), start: x.sh.length ? hhmm(clock(x.sh[0])) : '', s1: x.sh[0] || '', s2: x.sh[1] || '', rows: [], rooms: [] }
+          : { time: k, start: '', s1: '', s2: '', rows: [], rooms: [] }), x.rows, it.rooms);
+      }
+      continue;
+    }
+    const k = lbl(meta);
+    const sl = (meta.slots || []).length ? meta.slots.map((x) => x.start) : (meta.shifts || []);
+    add(k, () => ({ time: k, start: sl[0] || '', s1: sl[0] ? fmtTime(sl[0]) : '', s2: sl[1] ? fmtTime(sl[1]) : '', rows: [], rooms: [] }), it.rows, it.rooms);
   }
   const has = (rows, rm) => rows.some((st) => st.Building === rm.building && String(st['Room No.']) === String(rm.room));
-  return [...map.values()].sort((a, b) => String(a.start).localeCompare(String(b.start))).map((g) => {
+  // one-day groups: by their zero-padded HH:MM start, as before; multi-day groups: by date, then clock minutes
+  const order = (a, b) => String(a.date || '').localeCompare(String(b.date || ''))
+    || (a.mins != null && b.mins != null ? a.mins - b.mins : String(a.start).localeCompare(String(b.start)));
+  return [...map.values()].sort(order).map((g) => {
     const rooms = g.rooms.filter((rm) => has(g.rows, rm));
-    return { ...g, rooms, blds: [...new Set(rooms.map((x) => x.building))] };
+    const out = { ...g, rooms, blds: [...new Set(rooms.map((x) => x.building))] };
+    delete out.mins;
+    if (!out.date) delete out.date;
+    return out;
   });
 }
 // SMD layout (operator, 17 Dec 2026, from their sample sheet): one block per building; a row for each room at each
 // time with Date, Shift 1, Shift 2, the students of each paper code and the total; building total; grand total
 export function smdBlocks(items, dateISO) {
   const times = smdTimes(items);
-  const day = (() => { const [, m, d] = String(dateISO || '').split('-').map(Number); return m ? `${d} ${MONTHS[m - 1].slice(0, 3)}` : ''; })();
+  // '2026-12-15' -> '15 Dec'; '' for an empty or odd date
+  const short = (iso) => { const [, m, d] = String(iso || '').split('-').map(Number); return MONTHS[m - 1] ? `${d} ${MONTHS[m - 1].slice(0, 3)}` : ''; };
+  const day = short(dateISO);
   const blds = [];
   for (const g of times) for (const b of g.blds) if (!blds.includes(b)) blds.push(b);
   return blds.map((b) => ({ b, rows: times.flatMap((g) => g.rooms.filter((r) => r.building === b).map((room) => {
     const occ = g.rows.filter((st) => st.Building === room.building && String(st['Room No.']) === String(room.room));
-    return { room: room.room, date: occ[0]?._date ? (() => { const [, m, d] = occ[0]._date.split('-').map(Number); return `${d} ${MONTHS[m - 1].slice(0, 3)}`; })() : day, s1: g.s1, s2: g.s2, occ };
+    return { room: room.room, date: occ[0]?._date ? short(occ[0]._date) : day, s1: g.s1, s2: g.s2, occ };
   })) }));
 }
 const inRoom = (rows, room) => rows.filter((s) => s.Building === room.building && String(s['Room No.']) === String(room.room));
@@ -356,15 +390,13 @@ export function buildWorkbookAll(ExcelJS, items, day) {
   return textFormat(wb);
 }
 
-export { phaseOf };
-
 // Notice board: one sheet per building entrance, rooms with roll-number ranges. With several papers,
 // each paper is a section on the same sheet (Operations prints one notice board for the day).
 function noticeBoard(ws, papers, meta) {
   ws.columns = [{ width: 12 }, { width: 11 }, { width: 11 }, { width: 12 }, { width: 15 }, { width: 15 }, { width: 30 }];
   const many = papers.length > 1;
-  titleRow(ws, 1, `${many ? meta.dayTitle || 'Test' : papers[0].title} — NOTICE BOARD`, 7, { bold: true, size: 16, color: C.navy, bg: C.titleFill, border: med });
-  titleRow(ws, 2, `Date: ${fmtDateDMY(meta.dateISO)}${many ? '' : `   Time: ${papers[0].shiftLabels.join(' & ')}`}   —   Students check Room No. & Seat No. here`, 7,
+  titleRow(ws, 1, `${many ? meta.dayTitle || 'Test' : papers[0]?.title || meta.dayTitle || 'Test'} — NOTICE BOARD`, 7, { bold: true, size: 16, color: C.navy, bg: C.titleFill, border: med });
+  titleRow(ws, 2, `Date: ${fmtDateDMY(meta.dateISO)}${many ? '' : `   Time: ${(papers[0]?.shiftLabels || []).join(' & ')}`}   —   Students check Room No. & Seat No. here`, 7,
     { bold: true, size: 11, color: C.navy, bg: C.subFill });
   let r = 4;
   for (const p of papers) {
