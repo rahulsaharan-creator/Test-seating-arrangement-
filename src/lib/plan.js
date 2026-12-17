@@ -159,7 +159,7 @@ export function rptFill({ batches, n, cap = 0, fill = 'labs', noGirlsAt = -1, pi
         rem[b.batch] -= take; L.load += take;
       }
     }
-  } else {
+  } else if (fill !== 'none') { // 'none': the operator puts every batch at a time (r.pins) by hand
     const order = batches.filter((b) => rem[b.batch]).sort((a, b) => (b.girls > 0) - (a.girls > 0) || b.count - a.count || naturalCompare(a.batch, b.batch));
     for (const b of order) {
       const i = lists.reduce((best, L, k) => (!out(k, b.batch) && !girlsBlocked(k, b) && (best < 0 || L.load < lists[best].load) ? k : best), -1);

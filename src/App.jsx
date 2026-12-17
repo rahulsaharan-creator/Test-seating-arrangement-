@@ -1,6 +1,6 @@
 import React, { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import defaults from './data/defaults.json';
-import { allocate, naturalCompare, isGirl, roomKey, SEAT_ORDERS } from './lib/engine.js';
+import { allocate, naturalCompare, isGirl, roomKey, SEAT_ORDERS, makeRng, shuffle } from './lib/engine.js';
 import { buildWorkbookAll, fmtDateDMY, fmtTime } from './lib/exporter.js';
 import { buildWorkbookMdt } from './lib/mdtExport.js';
 import { noticeData, noticePdf, attendancePdf, smdPdf } from './lib/noticePdf.js';
@@ -544,6 +544,16 @@ export default function App() {
     for (const l of all) if (m[roomKey(l)] != null && Number(m[roomKey(l)]) === Number(l.capacity)) delete m[roomKey(l)];
     saveTimeCap(p, s, m);
   };
+  // Students asked for one RPT time: when they need more seats than the labs have at that time, every lab gets the same
+  // number of extra seats at that time only (r.capAt[time]); fewer students puts that time back to the normal seats.
+  const raiseTime = (pid, k, need) => setTest((t) => ({ ...t, papers: t.papers.map((x) => {
+    if (x.id !== pid || !x.rpt) return x;
+    const labs = general(labsOf(x)).filter((l) => Number(l.capacity) > 0);
+    const base = labs.reduce((a, l) => a + Number(l.capacity), 0), extra = Math.max(0, Math.round(need) - base);
+    const m = {};
+    if (extra > 0 && labs.length) { const per = Math.floor(extra / labs.length), rem = extra % labs.length; labs.forEach((l, i) => { m[roomKey(l)] = Number(l.capacity) + per + (i < rem ? 1 : 0); }); }
+    return { ...x, done: false, rpt: { ...x.rpt, capAt: { ...(x.rpt.capAt || {}), [k]: m } } };
+  }) }));
   const setTimeLabCap = (p, s, k, v) => { const m = { ...timeCapOf(p, s), [k]: Math.max(0, Number(v) || 0) }; const l = labsOf(p).find((x) => roomKey(x) === k); if (l && Number(l.capacity) === m[k]) delete m[k]; saveTimeCap(p, s, m); };
   const labSeats = sumSeats(labsOn);
   // seats the test's students can use: rooms and labs kept for monitoring / due fee students are left out
@@ -1097,7 +1107,7 @@ export default function App() {
         {(step === 'test' || step === 'mode') && (
           <PaperStep key={step} part={step === 'mode' ? 'mode' : 'setup'} scene={step === 'mode' ? <Scene kind="split" online={sceneTotals.online} offline={sceneTotals.offline} /> : <Scene kind="calendar" date={test.date} time={firstSlot && firstSlot.start} />} setupReady={setupReady} goMode={() => setStep('special')} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
             phaseBatches={phaseBatches} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode}
-            sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'special' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustAllLabs} setLabCap={setAllLabCap} seatsAtOf={seatsAtOf} labsAtK={(p, k) => general(labsAt(p, { id: `${p.id}-t${k}` }))} adjustTime={(p, k, how, v, keys) => adjustTimeLabs(p, { id: `${p.id}-t${k}` }, how, v, keys)} setTimeCap={(p, k, key, v) => setTimeLabCap(p, { id: `${p.id}-t${k}` }, key, v)}
+            sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'special' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustAllLabs} setLabCap={setAllLabCap} seatsAtOf={seatsAtOf} labsAtK={(p, k) => general(labsAt(p, { id: `${p.id}-t${k}` }))} adjustTime={(p, k, how, v, keys) => adjustTimeLabs(p, { id: `${p.id}-t${k}` }, how, v, keys)} setTimeCap={(p, k, key, v) => setTimeLabCap(p, { id: `${p.id}-t${k}` }, key, v)} raiseTime={(p, k, need) => raiseTime(p.id, k, need)}
             blds={settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b))} girlsRule={settings.girlsLate || { on: null, after: '17:30' }} noCourse={noCourse} roomsOf={(p) => general(roomsOf(p))}
             mdtSetup={isMdt ? <MdtSetup mdt={mdt} setMdt={setMdt} batches={batches} courses={courses} phases={phases} noCourse={noCourse} /> : null} />
         )}
@@ -1163,7 +1173,7 @@ export default function App() {
 // Summary on the right: only what the operator needs to decide. Before seating: how many students sit, and for each
 // time whether the labs and classrooms are enough; monitoring / due fee seats; the seating rules. After seating: the
 // outcome in one line, then online / offline / without a seat, and each seating file.
-function SummaryBar({ adm, papers, appearing, groups, special, results, kind, rules, goRules, goSpecial, hideTimes = false }) {
+function SummaryBar({ adm, papers, appearing, groups, special, results, kind, rules, goRules, goSpecial }) {
   const n = (v) => Number(v || 0).toLocaleString('en-IN');
   const Bar = ({ label, need, have, note, shortText }) => {
     const pct = have ? Math.min(100, Math.round((need / have) * 100)) : need ? 100 : 0;
@@ -1176,15 +1186,14 @@ function SummaryBar({ adm, papers, appearing, groups, special, results, kind, ru
       </div>
     );
   };
-  // monitoring / due fee: shown only when their kept seats are too few (step 3 has the full lists)
-  const spShort = special.filter((x) => x.need > 0 && x.seats < x.need);
-  const sp = spShort.length > 0 && (
+  const sp = special.length > 0 && (
     <div className="sgrp">
       <h4>Monitoring and due fee</h4>
-      {spShort.map((x) => (
-        <div key={x.flag} className="sline bad">
+      <p className="small muted">From the batches picked for this test: {special.map((x) => `${n(x.need)} ${x.flag === 'Due fee' ? 'due fee' : 'monitoring'}`).join(', ')}. Keep only that many seats.</p>
+      {special.map((x) => (
+        <div key={x.flag} className={`sline ${x.seats >= x.need && x.seats ? 'good' : x.need ? 'bad' : ''}`}>
           <span>{x.flag}</span><b>{n(x.need)} students · {n(x.seats)} seats kept</b>
-          {goSpecial && <button className="link small" onClick={goSpecial}>Pick their rooms</button>}
+          {x.need > 0 && (!x.seats || x.seats < x.need) && goSpecial && <button className="link small" onClick={goSpecial}>Pick their rooms</button>}
         </div>
       ))}
     </div>
@@ -1223,31 +1232,24 @@ function SummaryBar({ adm, papers, appearing, groups, special, results, kind, ru
       <div className={`shero ${groups.length && shortAll ? 'bad' : groups.length ? 'good' : ''}`}>
         <span>Students in this {kind || 'test'}</span>
         <b><Num v={appearing} /></b>
-        <small>{pl(papers.reduce((a, p) => a + p.slots.filter((s) => s.batches.length).length, 0), kind === 'RPT' ? 'time' : 'paper')}</small>
+        <small>of {n(adm.students.length)} active · {pl(papers.reduce((a, p) => a + p.slots.filter((s) => s.batches.length).length, 0), kind === 'RPT' ? 'time' : 'paper')}</small>
       </div>
-      {!hideTimes && groups.length > 0 && (
-        <div className="sgrp">
-          <h4>Seats at each time</h4>
-          {groups.map((g, i) => {
-            const when = g.sh && g.sh.length > 1 ? g.sh.map((a) => `${fmtTime(a.start)}–${fmtTime(a.end)}`).join(' and ') : `${fmtTime(g.start)}–${fmtTime(g.end)}`;
-            const fine = !g.offlineShort && !g.onlineShort;
-            // a time with enough seats is one line; the bars show only where seats run short
-            if (fine) return <div className={`sline good stime-ok ${g.top ? 'top' : ''}`} key={`${g.label}-${g.start}-${i}`}><span>{when} · {g.label}</span><b>OK · {n((g.online > 0 ? g.onlineLeft : 0) + (g.offline > 0 ? g.offlineLeft : 0))} free</b></div>;
-            return (
-              <div className={`stime ${g.top ? 'top' : ''}`} key={`${g.label}-${g.start}-${i}`}>
-                <div className="stime-h"><b>{when}</b><span className="stime-n">{g.label}</span><span className={`pill ${g.offlineShort ? 'bad' : 'warn'}`}>{g.offlineShort ? 'Short' : 'Labs full'}</span></div>
-                {g.online > 0 && <Bar label="Online · labs" need={g.online} have={g.onlineSeats} note={g.labsPicked ? '' : g.rpt ? 'labs picked at seating' : 'all labs, not picked yet'} shortText={(s) => `${n(s)} more than the labs: they sit offline`} />}
-                {g.offline > 0 && <Bar label="Offline · rooms" need={g.offline} have={g.offlineSeats} note={g.roomsPicked ? '' : g.rpt ? 'rooms picked at seating' : 'all buildings, not picked yet'} shortText={(s) => `${n(s)} without a seat`} />}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <div className="sgrp">
+        <h4>Seats at each time</h4>
+        {!groups.length && <p className="muted small">Pick phases and batches to see the seats.</p>}
+        {groups.map((g, i) => (
+          <div className={`stime ${g.top ? 'top' : ''}`} key={`${g.label}-${g.start}-${i}`}>
+            <div className="stime-h"><b>{g.sh && g.sh.length > 1 ? g.sh.map((a) => `${fmtTime(a.start)}–${fmtTime(a.end)}`).join(' and ') : `${fmtTime(g.start)}–${fmtTime(g.end)}`}</b><span className="stime-n">{g.label}</span><span className={`pill ${g.offlineShort ? 'bad' : g.onlineShort ? 'warn' : 'good'}`}>{g.offlineShort ? 'Short' : g.onlineShort ? 'Labs full' : 'OK'}</span></div>
+            {g.online > 0 && <Bar label="Online · labs" need={g.online} have={g.onlineSeats} note={g.labsPicked ? '' : 'labs not picked yet'} shortText={(s) => `${n(s)} more than the labs: they sit offline`} />}
+            {g.offline > 0 && <Bar label="Offline · rooms" need={g.offline} have={g.offlineSeats} note={g.roomsPicked ? '' : g.rpt ? 'rooms picked at seating' : 'all buildings, not picked yet'} shortText={(s) => `${n(s)} without a seat`} />}
+          </div>
+        ))}
+      </div>
       {sp}
-      <details className="srules">
-        <summary>Seating rules</summary>
+      <div className="sgrp">
+        <h4>Seating rules</h4>
         <p className="small">{rules}</p>
-      </details>
+      </div>
     </div>
   );
 }
@@ -1328,7 +1330,7 @@ function useFolds(ids, completeOf) {
   };
 }
 
-function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, goMode, goTest, test, setTest, setPaper, setSlot, courses, phases, ownerOf, slotOf, phaseBatches, studentsByBatch, studentMode, setStudentMode, sumSlot, paperOk, specMissOf = () => [], start, back, labSeatsOf, labsOf, adjustLabs, setLabCap, seatsAtOf = () => [], labsAtK = (p) => labsOf(p), adjustTime = null, setTimeCap = null, blds, girlsRule, noCourse, roomsOf }) {
+function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, goMode, goTest, test, setTest, setPaper, setSlot, courses, phases, ownerOf, slotOf, phaseBatches, studentsByBatch, studentMode, setStudentMode, sumSlot, paperOk, specMissOf = () => [], start, back, labSeatsOf, labsOf, adjustLabs, setLabCap, seatsAtOf = () => [], labsAtK = (p) => labsOf(p), adjustTime = null, setTimeCap = null, raiseTime = null, blds, girlsRule, noCourse, roomsOf }) {
   const topOf = (p) => new Set(p.top || []);
   const setTopOf = (p) => (fn) => setPaper(p.id, { top: [...fn(new Set(p.top || []))] });
   // PRT with more than one test: answered tests fold to one line (Edit opens one, Done folds it)
@@ -1346,7 +1348,7 @@ function PaperStep({ mdtSetup = null, scene = null, part = 'setup', setupReady, 
   const single = part === 'mode' && test.papers.length === 1 && setupReady(test.papers[0]);
   const cardOf = (p, i) => (kind === 'RPT' ? (
     <RptCard key={p.id} part={part} p={p} i={i} n={test.papers.length} setPaper={setPaper} remove={() => removePaper(p.id)} courses={courses} phases={phases} sumSlot={sumSlot} ok={paperOk(p) && !specMissOf(p).length} start={() => start(p)} back={single ? back : null} top={topOf(p)} setTop={setTopOf(p)} blds={blds} noCourse={noCourse} rooms={roomsOf(p)} nOf={(b) => (studentsByBatch[b] || []).length}
-      labSeats={labSeatsOf(p)} seatsAt={seatsAtOf(p)} labsAtK={(k) => labsAtK(p, k)} adjustTime={adjustTime && ((k, how, v, keys) => adjustTime(p, k, how, v, keys))} setTimeCap={setTimeCap && ((k, key, v) => setTimeCap(p, k, key, v))} labsOn={labsOf(p)} adjustLabs={(how, v, keys) => adjustLabs(p, how, v, keys)} setLabCap={(k, v) => setLabCap(p, k, v)}
+      labSeats={labSeatsOf(p)} seatsAt={seatsAtOf(p)} labsAtK={(k) => labsAtK(p, k)} raiseTime={raiseTime && ((k, need) => raiseTime(p, k, need))} adjustTime={adjustTime && ((k, how, v, keys) => adjustTime(p, k, how, v, keys))} setTimeCap={setTimeCap && ((k, key, v) => setTimeCap(p, k, key, v))} labsOn={labsOf(p)} adjustLabs={(how, v, keys) => adjustLabs(p, how, v, keys)} setLabCap={(k, v) => setLabCap(p, k, v)}
       swapCtx={{ rule: girlsRule, studentsOf: (b) => (studentsByBatch[b] || []).map((x) => ({ roll: x.Roll_Number, girl: isGirl(x) })) }} />
   ) : (
     <PaperCard key={p.id} part={part} p={p} i={i} n={test.papers.length} setPaper={setPaper} setSlot={setSlot} remove={() => removePaper(p.id)}
@@ -1473,10 +1475,19 @@ const rptDefault = () => ({ phases: [], mode: '', two: false, times: rptTimes(fa
 // Which batches sit at each time: 'labs' (default for online) fills each time up to the lab seats and moves the rest to the
 // next time, splitting a batch where needed; 'equal' keeps batches whole with about the same number at each time.
 // The operator's own changes (r.pins: batches put at a time, r.outs: batches taken out of a time) always win.
+// r.spread (operator, 17 Dec 2026): 'auto' = batches in a random order (r.seed), each time filled up to its lab seats or
+// to the number of students asked for it (r.counts[time]); 'pick' = the operator puts each batch at a time (r.pins).
 function rptPlan(r, phases, cap, sep = null) {
-  const batches = phases.filter((g) => r.phases.includes(g.key)).flatMap((g) => g.batches).filter((b) => !(sep && sep.batches.includes(b.batch)));
-  const fill = r.mode === 'Offline' ? 'equal' : 'labs';
-  return rptFill({ batches, n: r.times.length, cap, fill, noGirlsAt: -1, pins: r.pins || {}, outs: r.outs || {}, reserve: sep ? sep.reserve : {} });
+  let batches = phases.filter((g) => r.phases.includes(g.key)).flatMap((g) => g.batches).filter((b) => !(sep && sep.batches.includes(b.batch)));
+  if (r.spread === 'auto' && r.seed) batches = shuffle(batches, makeRng(r.seed));
+  const reserve = sep ? sep.reserve : {};
+  const counts = r.spread === 'auto' ? r.counts || {} : {};
+  const asked = (i) => counts[i] != null && counts[i] !== '';
+  const hasCounts = r.times.some((_, i) => asked(i));
+  const capOf = (i) => (Array.isArray(cap) ? Number(cap[i] ?? cap[cap.length - 1]) || 0 : cap);
+  const capX = hasCounts ? r.times.map((_, i) => (asked(i) ? Number(counts[i]) + (Number(reserve[i]) || 0) : capOf(i))) : cap;
+  const fill = r.spread === 'pick' ? 'none' : hasCounts ? 'labs' : r.mode === 'Offline' ? 'equal' : 'labs';
+  return rptFill({ batches, n: r.times.length, cap: capX, fill, noGirlsAt: -1, pins: r.pins || {}, outs: r.outs || {}, reserve });
 }
 const shiftsOfTime = (r, t) => [{ start: t.start, end: t.end }, ...(r.two && t.s2 ? [t.s2] : [])];
 // Special batches seated separately (p.topSep, asked at the top of the RPT card): each special batch is asked on its own
@@ -1574,7 +1585,7 @@ function rptSlots(p, r, phases, cap, labsOn = [], ctx = null) {
 // pins and outs are kept by time number: removing time k drops its entry and moves the later ones up
 const dropTime = (m, k) => Object.fromEntries(Object.entries(m || {}).filter(([i]) => Number(i) !== k).map(([i, v]) => [Number(i) > k ? Number(i) - 1 : Number(i), v]));
 
-function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, sumSlot, ok, start, back = null, top, setTop, labSeats: seatsAll, seatsAt = [], labsAtK = () => labsOn, adjustTime = null, setTimeCap = null, labsOn, adjustLabs, setLabCap, blds, swapCtx = null, noCourse, rooms = [], nOf = () => 0 }) {
+function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, sumSlot, ok, start, back = null, top, setTop, labSeats: seatsAll, seatsAt = [], labsAtK = () => labsOn, adjustTime = null, setTimeCap = null, raiseTime = null, labsOn, adjustLabs, setLabCap, blds, swapCtx = null, noCourse, rooms = [], nOf = () => 0 }) {
   // lab seats of each time (one time can be changed on its own); one number when every time has the same seats
   const labSeats = seatsAt.length && seatsAt.some((x) => x !== seatsAll) ? seatsAt : seatsAll;
   const seatsK = (k) => (Array.isArray(labSeats) ? Number(labSeats[k] ?? seatsAll) : labSeats);
@@ -1664,17 +1675,27 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
           </div>
         </div>
       )}
+      {part === 'mode' && r.phases.length > 0 && r.mode && (
+        <div className="q">
+          <b className="q-l">How to put the batches at the times?</b>
+          <div className="seg" role="group" aria-label="How to put the batches at the times">
+            <button className={r.spread === 'auto' ? 'on' : ''} onClick={() => apply({ spread: 'auto', seed: r.seed || 1 + Math.floor(Math.random() * 1e9), pins: {}, outs: {}, moves: [] })}>At random</button>
+            <button className={r.spread === 'pick' ? 'on' : ''} onClick={() => { const had = Object.keys(r.counts || {}).filter((k) => (r.counts || {})[k] != null); apply({ spread: 'pick', counts: {}, pins: {}, outs: {}, moves: [] }); if (raiseTime) had.forEach((k) => raiseTime(Number(k), 0)); }}>I'll pick the time for each batch</button>
+          </div>
+          <p className="muted small">{r.spread === 'auto' ? <>Batches go to the times in a random order. Type how many students you want at a time, or leave it empty to fill its lab seats. <button className="link" onClick={() => apply({ seed: 1 + Math.floor(Math.random() * 1e9), moves: [] })}>Shuffle again</button></> : r.spread === 'pick' ? 'Add each batch to a time below. Batches not added yet are listed at the end.' : 'Choose one to see the times.'}</p>
+        </div>
+      )}
       {part === 'mode' && r.phases.length > 0 && r.mode && r.mode !== 'Offline' && (
         <LabSeats labSeats={seatsAll} labsOn={labsOn} adjustLabs={adjustLabs} setLabCap={setLabCap} n={r.times.length} />
       )}
-      {part === 'mode' && r.phases.length > 0 && r.mode && (
+      {part === 'mode' && r.phases.length > 0 && r.mode && r.spread && (
         <div className="q">
           <b className="q-l">Times and shifts</b>
           <div className="seg sm" role="group" aria-label="Shifts">
             <button className={!r.two ? 'on' : ''} onClick={() => apply({ two: false, times: rptTimes(false), pins: {}, outs: {} })}>1 shift (4 times)</button>
             <button className={r.two ? 'on' : ''} onClick={() => apply({ two: true, times: rptTimes(true), pins: {}, outs: {} })}>2 shifts (same seat in both)</button>
           </div>
-          {r.mode !== 'Offline' && <p className="muted small">Each time is filled up to the lab seats; the rest go to the next time.</p>}
+          {r.spread === 'auto' && r.mode !== 'Offline' && <p className="muted small">Each time is filled up to the lab seats (or the number you type); the rest go to the next time.</p>}
           {late.size > 0 && !anyGirls && <p className="small bad">Girls rule cannot work: no girls marked in the admission list (Gender column).</p>}
           {late.size > 0 && late.size === r.times.length && <p className="small bad">Girls rule: add a time that starts before {fmtTime(cutoff)}.</p>}
           {manual && <p className="small">You moved batches by hand. <button className="link" onClick={() => apply({ pins: {}, outs: {} })}>Undo my changes</button></p>}
@@ -1690,6 +1711,13 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
               <div className="rpt-time" key={k}>
                 <TimeRow label={r.two ? `Time ${k + 1} · shift 1` : `Time ${k + 1}`} value={t} onChange={(v) => setTime(k, v)} onRemove={r.times.length > 1 ? () => removeTime(k) : null} />
                 {r.two && <TimeRow label="Shift 2" value={t.s2} onChange={(v) => setTime(k, { s2: v })} />}
+                {r.spread === 'auto' && (
+                  <label className="small countrow">Students at this time{' '}
+                    <input className="cap sm" type="number" min="0" placeholder={byLabs ? String(seatsK(k) - kept(k)) : 'any'} value={(r.counts || {})[k] ?? ''} aria-label={`Students at time ${k + 1}`}
+                      onChange={(e) => { const v = e.target.value === '' ? null : Math.max(0, Number(e.target.value) || 0); apply({ counts: { ...(r.counts || {}), [k]: v }, moves: [] }); if (byLabs && raiseTime) raiseTime(k, v == null ? 0 : v + kept(k)); }} />
+                    {byLabs && (r.counts || {})[k] != null && seatsK(k) !== seatsAll && <span className="muted"> · lab seats raised to {seatsK(k)} for this time</span>}
+                  </label>
+                )}
                 {s ? (
                   <>
                     <p className="rpt-batches"><b>{pl(count(s), 'student')}</b>{byLabs ? ` of ${seatsK(k) - kept(k)} lab seats${seatsK(k) !== seatsAll ? ' (changed for this time)' : ''}${kept(k) ? ` (${kept(k)} blocked for special batches)` : ''}` : ''}{r.mode !== 'Online' ? ` · ${sb.offlineSeats.toLocaleString('en-IN')} classroom seats${r.mode === 'Both' ? ' for the rest' : ''}` : ''}{late.has(k) ? ' · no girls' : s.batches.some((b) => info[b]?.girls > 0) ? ' · has girls' : ''}</p>
@@ -1697,7 +1725,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
                     {s.swap && s.swap.left > 0 && <p className="small bad">{pl(s.swap.left, 'girl')} still at this time: add an earlier time or move a batch.</p>}
                     {over > 0 && <p className="small bad">{pl(over, 'student')} more than the lab seats (batches added by hand). Add lab seats, or take a batch out.</p>}
                     {(sb.onlineShort > 0 || sb.offlineShort > 0) && <SeatBoard s={sb} mode={r.mode} />}
-                    <details className="fold inner batchfold" open={handMade || s.batches.some((b) => top.has(b))}>
+                    <details className="fold inner batchfold" open={r.spread === 'pick' || handMade || s.batches.some((b) => top.has(b))}>
                       <summary className="small">Batches at this time ({s.batches.length}) <span className="muted">· {canStar ? 'tap to mark ★ special or take out' : 'take out or add'}</span></summary>
                       <div className="chips">
                         {s.batches.map((b) => {
@@ -1729,8 +1757,8 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
           })}
           {plan.left > 0 && (
             <div className="small bad leftover">
-              <p>{pl(plan.left, 'student')} have no time: add a time or lab seats.</p>
-              <details><summary>Which batches</summary><p>{plan.leftBatches.map((x) => `${x.batch} (${x.n})`).join(', ')}</p></details>
+              <p>{r.spread === 'pick' ? `${pl(plan.leftBatches.length, 'batch')} not at a time yet (${pl(plan.left, 'student')}): add each to a time above.` : `${pl(plan.left, 'student')} have no time: add a time, lab seats or more students at a time.`}</p>
+              <details open={r.spread === 'pick'}><summary>Which batches</summary><p>{plan.leftBatches.map((x) => `${x.batch} (${x.n})`).join(', ')}</p></details>
             </div>
           )}
           <button type="button" className="addslot sm" onClick={addTime}>{Ico.plus}Add another time</button>
@@ -1738,15 +1766,15 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
       )}
       {part === 'mode' && top.size > 0 && !sepOn && <SpecialSeats p={p} setPaper={setPaper} labs={labsOn} blds={blds} rooms={rooms} nOf={nOf} />}
       {part === 'mode' && !back && ok && plan.left === 0 && !sepReady && <p className="small bad">Finish the special batches questions at the top (or answer No) before creating the seating.</p>}
-      {part === 'mode' && !back && ok && plan.left === 0 && sepReady && (
+      {part === 'mode' && !back && ok && r.spread && plan.left === 0 && sepReady && (
         <div className="paper-cta">
           {p.done && <span className="pill">Seating ready ✓</span>}
           <button className="btn cta" onClick={start}>{Ico.spark}Continue to Online seating</button>
         </div>
       )}
       {/* one test: Continue in the bottom bar, with the reason when it cannot go on yet */}
-      {part === 'mode' && back && <Nav back={back} next={start} nextOk={ok && plan.left === 0 && sepReady}
-        hint={!r.mode ? 'Pick online or offline' : plan.left > 0 ? 'Some students have no time yet' : !sepReady ? 'Finish the special batches questions at the top (or answer No)' : !ok ? 'Check each time: it needs a start and an end' : ''} />}
+      {part === 'mode' && back && <Nav back={back} next={start} nextOk={ok && !!r.spread && plan.left === 0 && sepReady}
+        hint={!r.mode ? 'Pick online or offline' : !r.spread ? 'Choose At random or I\'ll pick' : plan.left > 0 ? 'Some students have no time yet' : !sepReady ? 'Finish the special batches questions at the top (or answer No)' : !ok ? 'Check each time: it needs a start and an end' : ''} />}
     </div>
   );
 }

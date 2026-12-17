@@ -55,3 +55,14 @@ g = girlSwap({ lists: [{ batches: ['A'], parts: {} }, { batches: ['B'], parts: {
 assert.deepEqual(g.donors, [{ batch: 'A', n: 2 }], 'the batch the operator picked goes first');
 console.log('rpt girls rule: ok');
 console.log('rpt: all checks passed');
+
+// 17 Dec 2026: an array cap fills each time to its own number; fill 'none' places only the pinned batches
+{
+  const { rptFill } = await import('../src/lib/plan.js');
+  const bs = [{ batch: 'A1', count: 50, girls: 0 }, { batch: 'A2', count: 50, girls: 0 }, { batch: 'A3', count: 50, girls: 0 }];
+  const r1 = rptFill({ batches: bs, n: 2, cap: [70, 80], fill: 'labs' });
+  if (r1.lists[0].load !== 70 || r1.lists[1].load !== 80 || r1.left !== 0) throw new Error('array cap: each time filled to its own number');
+  const r2 = rptFill({ batches: bs, n: 2, cap: 200, fill: 'none', pins: { 1: ['A2'] } });
+  if (r2.lists[0].batches.length !== 0 || r2.lists[1].batches.join() !== 'A2' || r2.left !== 100) throw new Error("fill 'none': only pinned batches placed");
+  console.log('rpt: counts per time and pick mode checks passed');
+}
