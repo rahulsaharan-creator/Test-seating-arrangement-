@@ -685,6 +685,37 @@ export default function App() {
   function selfPick(p, what) {
     setPaper(p.id, { slots: p.slots.map((s) => (s.top ? s : { ...s, [what]: [] })), pick: { ...(p.pick || {}), [what]: 'self' } });
   }
+  // Fill the empty lab seats of time k with students picked at random from time k + 1 (RPT; girls only where girls may sit)
+  const rptCtx = { rule: settings.girlsLate || { on: null, after: '17:30' }, studentsOf: (b) => (studentsByBatch[b] || []).map((x) => ({ roll: x.Roll_Number, girl: isGirl(x) })) };
+  function rptRegen(p, nr) {
+    const arr = seatsAtOf({ ...p, rpt: nr }), all = labSeatsOf(p);
+    const ns = rptSlots({ ...p, rpt: nr }, nr, phases, arr.some((x) => x !== all) ? arr : all, labsOf(p), rptCtx);
+    const old = Object.fromEntries(p.slots.map((x) => [x.id, x]));
+    return ns.map((x) => (old[x.id] && !x.top ? { ...x, labs: old[x.id].labs, buildings: old[x.id].buildings, offLabs: old[x.id].offLabs || [], roomsOff: old[x.id].roomsOff || [] } : x));
+  }
+  function fillFromNext(p, s, n) {
+    const k = timeIdx(s);
+    if (k == null || n <= 0) return;
+    // count on the plan as it is now (seats changed since the step opened are already filled by the plan itself)
+    const fresh = rptRegen(p, p.rpt), fp = { ...p, slots: fresh };
+    const at = fresh.find((x) => x.id === `${p.id}-t${k}`), nx = fresh.find((x) => x.id === `${p.id}-t${k + 1}`);
+    if (!at || !nx) return;
+    const sel = new Set(at.labs || []);
+    const seats = sumSeats(labsAt(p, at).filter((l) => sel.has(roomKey(l))));
+    n = Math.min(n, Math.max(0, seats - countSlot(fp, at).online));
+    if (!n) { setPaper(p.id, { slots: fresh }); return; }
+    p = fp;
+    const late = lateTimes(p.rpt, rptCtx.rule);
+    const pool = nx.batches.flatMap((b) => stuOf(nx, b)).filter((x) => !(late.has(k) && isGirl(x))).map((x) => x.Roll_Number);
+    for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+    const nr = { ...p.rpt, moves: [...(p.rpt.moves || []), { to: k, rolls: pool.slice(0, n) }] };
+    setPaper(p.id, { rpt: nr, slots: rptRegen(p, nr) });
+  }
+  function undoFill(p, s) {
+    const k = timeIdx(s);
+    const nr = { ...p.rpt, moves: (p.rpt.moves || []).filter((m) => m.to !== k) };
+    setPaper(p.id, { rpt: nr, slots: rptRegen(p, nr) });
+  }
   function startPaper(p) {
     const rpt = (test.kind || 'PRT') === 'RPT';
     // nothing is picked here any more: the Online seating step asks "Pick for me" or "I'll pick" (special batches keep theirs)
@@ -1089,7 +1120,7 @@ export default function App() {
         )}
 
         {step === 'labs' && curP && (
-          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={general(labsOf(curP))} labsAt={(s) => general(labsAt(curP, s))} adjustLabs={(how, v, keys) => adjustAllLabs(curP, how, v, keys)} setLabCap={(k, v) => setAllLabCap(curP, k, v)} adjustTime={(s, how, v, keys) => adjustTimeLabs(curP, s, how, v, keys)} setTimeCap={(s, k, v) => setTimeLabCap(curP, s, k, v)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
+          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} idx={curIdx} labsOn={general(labsOf(curP))} labsAt={(s) => general(labsAt(curP, s))} adjustLabs={(how, v, keys) => adjustAllLabs(curP, how, v, keys)} setLabCap={(k, v) => setAllLabCap(curP, k, v)} adjustTime={(s, how, v, keys) => adjustTimeLabs(curP, s, how, v, keys)} fill={isRpt ? { next: (s) => { const k = timeIdx(s); const nx = curP.slots.find((x) => x.id === `${curP.id}-t${k + 1}`); return nx ? { name: nx.name, n: countSlot(curP, nx).online } : null; }, moved: (s) => (curP.rpt.moves || []).filter((m) => m.to === timeIdx(s)).reduce((a, m) => a + m.rolls.length, 0), go: (s, n) => fillFromNext(curP, s, n), undo: (s) => undoFill(curP, s) } : null} setTimeCap={(s, k, v) => setTimeLabCap(curP, s, k, v)} order={settings.buildingOrder} setSlot={setSlot} countSlot={countSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
             back={() => setStep('mode')} next={() => setStep('rooms')} label="Continue"
             pickBar={<PickBar mode={(curP.pick || {}).labs} what="labs" none={!labsNeeded} auto={() => pickAll(curP, 'labs')} self={() => selfPick(curP, 'labs')} />} />
         )}
@@ -1499,6 +1530,24 @@ export function rptSlots(p, r, phases, cap, labsOn = [], ctx = null) {
   const sw = late.size && late.size < r.times.length ? girlSwap({ lists, late, studentsOf: ctx.studentsOf, donor: r.donor || '' }) : null;
   const moved = sw && sw.girls > 0;
   if (moved) lists.forEach((L, i) => { L.batches = Object.keys(sw.at[i]).filter((b) => sw.at[i][b].length); L.rolls = Object.fromEntries(L.batches.map((b) => [b, sw.at[i][b].map((s) => s.roll)])); L.parts = {}; });
+  // empty seats filled from the next time (operator, 17 Dec 2026): r.moves = [{ to, rolls }]: these students move from
+  // time to + 1 to time to. A roll no longer at time to + 1 (plan changed) is skipped.
+  if (ctx && (r.moves || []).length) {
+    const rollsOf = (L, b) => (L.rolls && L.rolls[b] ? L.rolls[b] : (() => { const all = ctx.studentsOf(b).map((x) => x.roll), pt = L.parts && L.parts[b]; return pt ? all.slice(pt[0], pt[1]) : all; })());
+    lists.forEach((L) => { if (L) { L.rolls = Object.fromEntries(L.batches.map((b) => [b, rollsOf(L, b)])); L.parts = {}; } });
+    for (const mv of r.moves) {
+      const A = lists[mv.to], B = lists[mv.to + 1];
+      if (!A || !B) continue;
+      const want = new Set(mv.rolls);
+      for (const b of Object.keys(B.rolls)) {
+        const go = B.rolls[b].filter((x) => want.has(x));
+        if (!go.length) continue;
+        B.rolls[b] = B.rolls[b].filter((x) => !want.has(x));
+        A.rolls[b] = [...(A.rolls[b] || []), ...go];
+      }
+    }
+    lists.forEach((L) => { if (L) L.batches = Object.keys(L.rolls).filter((b) => L.rolls[b].length); });
+  }
   return r.times.map((t, i) => {
     const L = lists[i];
     if (!L || !L.batches.length) return null;
@@ -1539,7 +1588,7 @@ function RptCard({ part = 'setup', p, i, n, setPaper, remove, courses, phases, s
     const st = hhmm(mins(r.two ? last.s2.end : last.end) + 30), len = mins(last.end) - mins(last.start);
     apply({ times: [...r.times, r.two ? { start: st, end: hhmm(mins(st) + len), s2: { start: hhmm(mins(st) + len + 60), end: hhmm(mins(st) + 2 * len + 60) } } : { start: st, end: hhmm(mins(st) + len) }] });
   };
-  const removeTime = (k) => apply({ times: r.times.filter((_, j) => j !== k), pins: dropTime(r.pins, k), outs: dropTime(r.outs, k), capAt: dropTime(r.capAt, k) });
+  const removeTime = (k) => apply({ times: r.times.filter((_, j) => j !== k), pins: dropTime(r.pins, k), outs: dropTime(r.outs, k), capAt: dropTime(r.capAt, k), moves: [] });
   // Take a batch out of a time (it moves on to the next times), or put a whole batch at a time
   const takeOut = (k, b) => {
     const pins = r.pins || {}, outs = r.outs || {};
@@ -2159,7 +2208,7 @@ function BigLine({ left, placed, empty, what, more }) {
 }
 
 // One card for the whole test (all its papers share one seating); a change applies to every paper of the test
-function LabStep({ pickBar = null, scene = null, p, idx, labsOn, labsAt = () => labsOn, adjustTime = null, setTimeCap = null, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], adjustLabs, setLabCap, back, next, label }) {
+function LabStep({ fill = null, pickBar = null, scene = null, p, idx, labsOn, labsAt = () => labsOn, adjustTime = null, setTimeCap = null, order, setSlot: setOne, planOf, girlsOf, topLabs: topLabsFor = () => [], adjustLabs, setLabCap, back, next, label }) {
   const setSlot = (pp, sid, patch) => setOne(pp, planOf({ id: sid }).ids || [sid], patch);
   const slots = p.slots.filter((s) => s.batches.length && planOf(s).first === s.id && planOf(s).c.online > 0);
   const groups = {};
@@ -2193,6 +2242,16 @@ function LabStep({ pickBar = null, scene = null, p, idx, labsOn, labsAt = () => 
             <h2>{planOf(s).title}</h2>
             <BigLine left={prev.left} placed={need} empty={empty} what="online" more="Select more labs, or continue and they sit offline." />
             {gi && <GirlsLine g={gi} kind="online" />}
+            {fill && (() => {
+              const nx = fill.next(s), mv = fill.moved(s), n = nx ? Math.min(empty, nx.n) : 0;
+              if (!n && !mv) return null;
+              return (
+                <p className="small fillnext">
+                  {n > 0 && <>{pl(empty, 'empty seat')} left. <button className="btn ghost sm" onClick={() => fill.go(s, n)}>Fill {n} from {nx.name} (picked at random)</button> </>}
+                  {mv > 0 && <span className="muted">{pl(mv, 'student')} moved here from the next time. <button className="link" onClick={() => fill.undo(s)}>Undo</button></span>}
+                </p>
+              );
+            })()}
             <p className="muted small"><button className="link" onClick={() => setSlot(p, s.id, { labs: labsOn.map(roomKey) })}>Select all labs</button> · <button className="link" onClick={() => setSlot(p, s.id, { labs: [] })}>Clear</button></p>
             {adjustTime ? <LabCapTool labs={lo} adjust={(how, v, keys) => adjustTime(s, how, v, keys)} setOne={(k, v) => setTimeCap(s, k, v)} title={slots.length > 1 ? 'Change lab seats for this time only' : 'Change lab capacity for this test'} />
               : adjustLabs && <LabCapTool labs={labsOn} adjust={adjustLabs} setOne={setLabCap} />}
