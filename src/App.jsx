@@ -3,7 +3,7 @@ import defaults from './data/defaults.json';
 import { allocate, naturalCompare, isGirl, roomKey, SEAT_ORDERS, makeRng, shuffle } from './lib/engine.js';
 import { buildWorkbookAll, fmtDateDMY, fmtTime } from './lib/exporter.js';
 import { buildWorkbookMdt } from './lib/mdtExport.js';
-import { noticeData, noticePdf, attendancePdf, smdPdf } from './lib/noticePdf.js';
+import { noticeData, noticePdf, attendancePdf, smdPdf, feedbackPdf } from './lib/noticePdf.js';
 import { allocateMdt, MDT_SLOTS, labGirls } from './lib/multiday.js';
 import { readAdmissions, readRooms, readRollList, parseRolls } from './lib/readers.js';
 import { groupPhases, seatSummary, fillPreview, rptFill, girlSwap } from './lib/plan.js';
@@ -955,8 +955,9 @@ export default function App() {
       const day = { dateISO: test.date, dayTitle: dayTitle(), dateText: isMdt ? `Dates:- ${mdtDates.map(fmtDateDMY).join(', ')}` : '' };
       const blob = what === 'attendance' ? attendancePdf(jsPDF, autoTable, isMdt ? mdtAttendanceItems() : codedItems(), day)
         : what === 'smd' ? smdPdf(jsPDF, autoTable, codedItems(), day)
+        : what === 'feedback' ? feedbackPdf(jsPDF, autoTable, codedItems(), day)
           : noticePdf(jsPDF, autoTable, boardData, { ...day, keep: what === 'boardDue' ? () => true : (st) => st.Flag !== 'Due fee' });
-      const name = { board: 'Notice_board_without_due_fee', boardDue: 'Notice_board_with_due_fee', attendance: 'Attendance', smd: 'SMD' }[what];
+      const name = { board: 'Notice_board_without_due_fee', boardDue: 'Notice_board_with_due_fee', attendance: 'Attendance', smd: 'SMD', feedback: 'Feedback_sheet' }[what];
       if (!blob) setError('No students for this PDF.');
       else saveBlob(blob, `${name}_${fmtDateDMY(test.date)}.pdf`);
     } catch (e) { setError(`Could not build the notice board: ${e.message}`); }
@@ -2954,6 +2955,7 @@ function ResultStep({ results, order, reshuffle, download, downloadBoard, boardD
     ...(hasDue ? [{ id: 'boardDue', ic: '📋', t: 'Notice board', s: 'With due fee' }] : []),
     { id: 'attendance', ic: '✍', t: 'Attendance sheet', s: 'Room by room' },
     { id: 'smd', ic: '#', t: 'SMD sheet', s: 'By paper code' },
+    { id: 'feedback', ic: '✎', t: 'Feedback sheet', s: 'Batches in each room' },
   ];
   const [look, setLook] = useState('cards');
   const n = (v) => Number(v || 0).toLocaleString('en-IN');

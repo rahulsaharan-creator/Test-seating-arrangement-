@@ -70,3 +70,12 @@ assert.equal(fmtTime(''), '');
   assert.ok(smdPdf(jsPDF, autoTable, mdtItems, { dateISO: '2026-12-15', dayTitle: 'Demo' }), 'multi-day SMD PDF');
 }
 console.log('notice: all checks passed');
+
+// Feedback sheet PDF builds (18 Dec 2026)
+{
+  const { feedbackPdf } = await import('../src/lib/noticePdf.js');
+  const st = Array.from({ length: 30 }, (_, i) => ({ Roll_Number: String(i + 1), Batch: i < 20 ? 'AE1' : 'AE2', Building: 'GP', 'Room No.': i < 15 ? '1' : '2', CB: 'P1' }));
+  const blob = feedbackPdf(jsPDF, autoTable, [{ result: { assigned: st, usedRooms: [{ building: 'GP', room: '1' }, { building: 'GP', room: '2' }] }, meta: { paper: 'P' } }], { dateISO: '2026-12-19', dayTitle: 'T' });
+  if (!blob) throw new Error('feedback PDF not built');
+  console.log('notice: feedback PDF check passed');
+}
