@@ -303,7 +303,7 @@ export default function App() {
   const timeIdx = (s) => { const m = /-t(\d+)$/.exec(String((s && s.id) || '')); return m ? Number(m[1]) : null; };
   const timeCapOf = (p, s) => { if (!p || !s) return {}; if (p.rpt && (test.kind || 'PRT') === 'RPT') { const k = timeIdx(s); return k == null ? {} : ((p.rpt.capAt || {})[k] || {}); } return s.labCap || {}; };
   const labsAt = (p, s) => withCap(labsOn, { ...pinCap, ...((p && p.labCap) || {}), ...timeCapOf(p, s) });
-  const seatsAtOf = (p) => ((p.rpt && p.rpt.times) || []).map((_, k) => sumSeats(general(withCap(labsOn, { ...pinCap, ...(p.labCap || {}), ...((p.rpt.capAt || {})[k] || {}) }))));
+  const seatsAtOf = (p) => ((p.rpt && p.rpt.times) || []).map((_, k) => sumSeats(general(withCap(labsOn, { ...pinCap, ...(p.labCap || {}), ...((p.rpt.capAt || {})[k] || {}) }), k)));
   const roomsOf = (p) => withCap(roomsOn, { ...pinCap, ...((p && p.cap) || {}) });
   // Until the operator picks labs and buildings for a time slot, every lab and every building in use counts for the estimate
   // Rooms and labs kept for monitoring or due fee students are always part of the seating (and of every seat count),
@@ -314,13 +314,19 @@ export default function App() {
   // classroom for offline) are not counted against the other seats either.
   const labKeySet = new Set(settings.labs.map(roomKey));
   const keptKind = (f, online) => (lists[f] || []).length > 0 && (settings.pins[f] || []).some((k) => labKeySet.has(k) === online);
-  const general = (list) => list.filter((r) => !pinKeys.has(roomKey(r)));
+  // RPT (operator, 18 Dec 2026): settings.monTime = the one time all monitoring students write. Their kept rooms and labs
+  // are theirs at that time only; at the other times everyone may sit there.
+  const monT = () => { const t = (test.kind || 'PRT') === 'RPT' ? settings.monTime : null; const n = Math.max(0, ...papers.map((p) => ((p.rpt && p.rpt.times) || []).length)); return t != null && t < n ? t : null; };
+  const pinKeysNoMon = new Set(['Due fee'].filter((f) => lists[f].length).flatMap((f) => settings.pins[f] || []));
+  const pinKeysAt = (k) => (monT() == null || k == null || k === monT() ? pinKeys : pinKeysNoMon);
+  const general = (list, k = null) => { const pk = pinKeysAt(k); return list.filter((r) => !pk.has(roomKey(r))); };
   // Labs and buildings picked for the test's special batches always belong to its seats
   // Special batch groups (p.special): each group = some of the marked special batches + the labs / buildings picked for them.
   // A group whose batches all sit offline uses its labs as offline seats; otherwise its labs are online seats.
   // PRT: special batches and their labs / buildings belong to one paper (s.spec = marked batches, s.special = groups), so a
   // second paper starts with none and the operator picks its own. RPT: they belong to the whole test (p.top, p.special).
   const isRpt = (test.kind || 'PRT') === 'RPT';
+  const rptTimes = isRpt ? ((papers.find((p) => p.rpt && p.rpt.times) || {}).rpt || { times: [] }).times : [];
   const specOf = (p, s) => (isRpt ? p : s ? { top: (s.spec || []).filter((b) => s.batches.includes(b)), special: s.special || [] } : null);
   const modeSrc = (p, s) => (isRpt || !s ? p : { slots: [s] });
   const specGroups = (p, s) => { const o = specOf(p, s); return o && (o.top || []).length && !(o.topSep && o.topSep.on) ? (o.special || []).map((g) => ({ ...g, only: g.share === false, batches: g.batches.filter((b) => o.top.includes(b)) })).filter((g) => g.batches.length) : []; };
@@ -344,11 +350,11 @@ export default function App() {
   // A time that overlaps the special batches' own seating never counts (or uses) their blocked labs and rooms
   const blockedFor = (s, p) => (p && !s.top ? blockedAt(p, [s]) : null);
   const notBlocked = (s, p, list) => { const b = blockedFor(s, p); return b ? list.filter((r) => !b.has(roomKey(r))) : list; };
-  const slotLabs = (s, p) => notBlocked(s, p, s.labs ? labsAt(p, s).filter((l) => s.labs.includes(roomKey(l)) || pinKeys.has(roomKey(l)) || topLabsOf(p, s).includes(roomKey(l))) : labsAt(p, s));
+  const slotLabs = (s, p) => notBlocked(s, p, s.labs ? labsAt(p, s).filter((l) => s.labs.includes(roomKey(l)) || pinKeysAt(timeIdx(s)).has(roomKey(l)) || topLabsOf(p, s).includes(roomKey(l))) : labsAt(p, s));
   // Labs used for offline students (Offline seating step): never a lab the same test uses for online students
   const slotOffLabs = (s, p) => { const on = new Set(slotLabs(s, p).map(roomKey)); const offTop = new Set(topOffLabsOf(p, s)); return labsAt(p, s).filter((l) => ((s.labs && (s.offLabs || []).includes(roomKey(l))) || offTop.has(roomKey(l))) && !on.has(roomKey(l))); };
   const slotBuildings = (s) => s.buildings || settings.buildingsOn;
-  const slotRooms = (s, p) => notBlocked(s, p, roomsOf(p)).filter((r) => (slotBuildings(s).includes(r.building) && !s.roomsOff.includes(roomKey(r))) || pinKeys.has(roomKey(r)) || topBldsOf(p, s).includes(r.building));
+  const slotRooms = (s, p) => notBlocked(s, p, roomsOf(p)).filter((r) => (slotBuildings(s).includes(r.building) && !s.roomsOff.includes(roomKey(r))) || pinKeysAt(timeIdx(s)).has(roomKey(r)) || topBldsOf(p, s).includes(r.building));
   const sumSeats = (list) => list.reduce((a, r) => a + Number(r.capacity || 0), 0);
   const countSlot = (p, s) => {
     const c = { online: 0, offline: 0 };
@@ -359,7 +365,7 @@ export default function App() {
     }
     return c;
   };
-  const sumSlot = (p, s) => seatSummary({ ...countSlot(p, s), labSeats: sumSeats(general(slotLabs(s, p))), roomSeats: sumSeats(general(slotRooms(s, p))) + sumSeats(general(slotOffLabs(s, p))) });
+  const sumSlot = (p, s) => seatSummary({ ...countSlot(p, s), labSeats: sumSeats(general(slotLabs(s, p), timeIdx(s))), roomSeats: sumSeats(general(slotRooms(s, p), timeIdx(s))) + sumSeats(general(slotOffLabs(s, p), timeIdx(s))) });
   const addUp = (list) => list.reduce((a, x) => { for (const k of Object.keys(x)) a[k] = (a[k] || 0) + x[k]; return a; }, {});
   // PRT: every special batch needs its labs or buildings and the "other batches" answer
   const prtSpecMiss = (p) => (isRpt ? [] : p.slots.flatMap((s) => (s.spec || []).filter((b) => s.batches.includes(b)).filter((b) => {
@@ -649,6 +655,7 @@ export default function App() {
     const taken = { labs: {}, rooms: {} };
     for (const s of used) for (const kind of ['labs', 'rooms']) for (const [k, v] of Object.entries(planOf(s).taken[kind])) taken[kind][k] = Math.max(taken[kind][k] || 0, v.filled);
     const free = (r, kind) => Math.max(0, Number(r.capacity) - (taken[kind][roomKey(r)] || 0));
+    const pinKeys = pinKeysAt(used.length ? timeIdx(used[0]) : null);
     const rank = (b) => { const i = settings.buildingOrder.indexOf(b); return i < 0 ? 1e9 : i; };
     // Rooms and labs kept for monitoring or due fee students are used anyway: count them first
     const labs = [];
@@ -773,12 +780,27 @@ export default function App() {
       pairs.push([s, b]); batchMode[b] = modeIn(p, s, b);
     }
     const shiftLabel = (x) => fmtTime(x.start); // sheets show the start time only (9:00 AM, not 9:00 AM to 12:00 PM)
-    const st = pairs.flatMap(([s, b]) => stuOf(s, b).map((x) => ({ ...x, Paper: slotName(p, s), _shifts: (s.two ? [s, s.s2] : [s]).map(shiftLabel) })));
+    const tag = (s) => (x) => ({ ...x, Paper: slotName(p, s), _shifts: (s.two ? [s, s.s2] : [s]).map(shiftLabel) });
+    let st = pairs.flatMap(([s, b]) => stuOf(s, b).map(tag(s)));
+    // monitoring students all write at the time picked for them (RPT, settings.monTime), whatever their batch's time
+    const mt = p.rpt ? monT() : null;
+    if (mt != null) {
+      const isMon = (x) => flags[x.Roll_Number] === 'Monitoring';
+      st = st.filter((x) => !isMon(x) || pairs.some(([s, b]) => (s.top || timeIdx(s) === mt) && x.Batch === b && stuOf(s, b).some((y) => y.Roll_Number === x.Roll_Number)));
+      const at = used.find((s) => timeIdx(s) === mt);
+      if (at) {
+        const have = new Set(st.map((x) => x.Roll_Number));
+        const add = p.slots.filter((s) => !s.top && timeIdx(s) !== mt).flatMap((s) => s.batches.flatMap((b) => stuOf(s, b))).filter((x) => isMon(x) && !have.has(x.Roll_Number));
+        st = st.concat(add.map(tag(at)));
+        for (const x of add) if (batchMap[x.Batch] && !(x.Batch in batchMode)) batchMode[x.Batch] = modeIn(p, at, x.Batch);
+      }
+    }
     const labKeys = new Set(used.flatMap((s) => slotLabs(s, p).map(roomKey)));
     const roomKeys = new Set(used.flatMap((s) => slotRooms(s, p).map(roomKey)));
     const offKeys = new Set(used.flatMap((s) => slotOffLabs(s, p).map(roomKey)));
     const studentModeAll = used.some((s) => s.mode === 'Both') ? studentMode : {};
-    const pins = Object.fromEntries(Object.entries(settings.pins || {}).filter(([f]) => f !== 'Special batch' && f !== 'Top batch' && (!(f in lists) || lists[f].length)));
+    const pins = Object.fromEntries(Object.entries(settings.pins || {}).filter(([f]) => f !== 'Special batch' && f !== 'Top batch' && (!(f in lists) || lists[f].length)
+      && !(f === 'Monitoring' && mt != null && !used.some((s) => timeIdx(s) === mt))));
     // each special batch group sits first in its own labs and buildings (monitoring and due fee students keep their rooms)
     const topRows = used.filter((s) => s.top && s.rows).flatMap((s) => s.rows.map((x) => ({ batches: [x.batch], labs: x.labs, blds: x.blds, only: !x.share })));
     const groupPins = (topRows.length ? topRows : isRpt ? specGroups(p) : used.flatMap((s) => specGroups(p, s))).map((g, gi) => ({ name: `Special group ${gi + 1}`, keys: [...(g.labs || []), ...settings.rooms.filter((r) => (g.blds || []).includes(r.building)).map(roomKey)],
@@ -1090,6 +1112,16 @@ export default function App() {
                     <RollBox rolls={lists[f]} onChange={(rolls) => setLists((l) => ({ ...l, [f]: rolls }))} label={`${f} roll numbers`} />
                     <RollUpload onFile={(file) => onRollFile(f, file)} />
                   </div>
+                  {f === 'Monitoring' && isRpt && lists[f].length > 0 && rptTimes.length > 1 && (
+                    <div className="q">
+                      <b className="q-l">At which time do they write?</b>
+                      <div className="seg sm" role="group" aria-label="Time of the monitoring students">
+                        <button className={settings.monTime == null ? 'on' : ''} onClick={() => setSettings((x) => ({ ...x, monTime: null }))}>With their batch</button>
+                        {rptTimes.map((t, k) => <button key={k} className={settings.monTime === k ? 'on' : ''} onClick={() => setSettings((x) => ({ ...x, monTime: k }))}>Time {k + 1} · {fmtTime(t.start)}</button>)}
+                      </div>
+                      <p className="muted small">{settings.monTime == null ? 'Each monitoring student writes at their batch\'s time.' : `All monitoring students write at Time ${settings.monTime + 1}. Their rooms below are kept for them at that time only.`}</p>
+                    </div>
+                  )}
                   {!isMdt && lists[f].length > 0 && <PinPicker rooms={pinRooms} labs={pinLabs} order={settings.buildingOrder} value={settings.pins[f] || []} other={lists[f === 'Monitoring' ? 'Due fee' : 'Monitoring'].length ? settings.pins[f === 'Monitoring' ? 'Due fee' : 'Monitoring'] || [] : []}
                     otherLabel={f === 'Monitoring' ? 'due fee' : 'monitoring'} need={listNeed(f)} setCap={setPinCapOf}
                     onChange={(keys) => setSettings((x) => ({ ...x, pins: { ...x.pins, [f]: keys } }))} label={f} />}
@@ -1117,7 +1149,7 @@ export default function App() {
 
         {(step === 'test' || step === 'mode') && (
           <PaperStep key={step} part={step === 'mode' ? 'mode' : 'setup'} scene={step === 'mode' ? <Scene kind="split" online={sceneTotals.online} offline={sceneTotals.offline} /> : <Scene kind="calendar" date={test.date} time={firstSlot && firstSlot.start} />} setupReady={setupReady} goMode={() => { // operator, 18 Dec 2026: the monitoring and due fee lists are asked fresh for every test
-              setLists({ Monitoring: [], 'Due fee': [] }); setSettings((x) => ({ ...x, pins: { ...x.pins, Monitoring: [], 'Due fee': [] }, pinShare: {} })); setStep('special'); }} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
+              setLists({ Monitoring: [], 'Due fee': [] }); setSettings((x) => ({ ...x, pins: { ...x.pins, Monitoring: [], 'Due fee': [] }, pinShare: {}, monTime: null })); setStep('special'); }} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
             phaseBatches={phaseBatches} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode}
             sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'special' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustAllLabs} setLabCap={setAllLabCap} seatsAtOf={seatsAtOf} labsAtK={(p, k) => general(labsAt(p, { id: `${p.id}-t${k}` }))} adjustTime={(p, k, how, v, keys) => adjustTimeLabs(p, { id: `${p.id}-t${k}` }, how, v, keys)} setTimeCap={(p, k, key, v) => setTimeLabCap(p, { id: `${p.id}-t${k}` }, key, v)} raiseTime={(p, k, need) => raiseTime(p.id, k, need)}
             blds={settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b))} girlsRule={settings.girlsLate || { on: null, after: '17:30' }} noCourse={noCourse} roomsOf={(p) => general(roomsOf(p))}
@@ -1125,7 +1157,7 @@ export default function App() {
         )}
 
         {step === 'labs' && curP && (
-          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} needed={labsNeeded} labsOn={general(labsOf(curP))} labsAt={(s) => general(labsAt(curP, s))} adjustLabs={(how, v, keys) => adjustAllLabs(curP, how, v, keys)} setLabCap={(k, v) => setAllLabCap(curP, k, v)} adjustTime={(s, how, v, keys) => adjustTimeLabs(curP, s, how, v, keys)} fill={isRpt ? { next: (s) => { const k = timeIdx(s); const nx = curP.slots.find((x) => x.id === `${curP.id}-t${k + 1}`); return nx ? { name: nx.name, n: countSlot(curP, nx).online } : null; }, moved: (s) => (curP.rpt.moves || []).filter((m) => m.to === timeIdx(s)).reduce((a, m) => a + m.rolls.length, 0), go: (s, n) => fillFromNext(curP, s, n), undo: (s) => undoFill(curP, s) } : null} setTimeCap={(s, k, v) => setTimeLabCap(curP, s, k, v)} order={settings.buildingOrder} setSlot={setSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
+          <LabStep scene={<Scene kind="labs" n={labScene.n} fill={labScene.fill} />} p={curP} needed={labsNeeded} labsOn={general(labsOf(curP))} labsAt={(s) => general(labsAt(curP, s), timeIdx(s))} adjustLabs={(how, v, keys) => adjustAllLabs(curP, how, v, keys)} setLabCap={(k, v) => setAllLabCap(curP, k, v)} adjustTime={(s, how, v, keys) => adjustTimeLabs(curP, s, how, v, keys)} fill={isRpt ? { next: (s) => { const k = timeIdx(s); const nx = curP.slots.find((x) => x.id === `${curP.id}-t${k + 1}`); return nx ? { name: nx.name, n: countSlot(curP, nx).online } : null; }, moved: (s) => (curP.rpt.moves || []).filter((m) => m.to === timeIdx(s)).reduce((a, m) => a + m.rolls.length, 0), go: (s, n) => fillFromNext(curP, s, n), undo: (s) => undoFill(curP, s) } : null} setTimeCap={(s, k, v) => setTimeLabCap(curP, s, k, v)} order={settings.buildingOrder} setSlot={setSlot} planOf={planOf} girlsOf={(s) => girlsOf(curP, s)} topLabs={(s) => groupTop(curP, s, topLabsOf)}
             back={() => setStep('mode')} next={() => setStep('rooms')} label="Continue"
             pickBar={<PickBar mode={(curP.pick || {}).labs} what="labs" none={!labsNeeded} auto={() => pickAll(curP, 'labs')} self={() => selfPick(curP, 'labs')} />} />
         )}
