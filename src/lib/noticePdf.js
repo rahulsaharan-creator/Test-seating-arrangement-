@@ -151,42 +151,40 @@ export function smdPdf(jsPDF, autoTable, items, { dateISO, dayTitle }) {
   return doc.output('blob');
 }
 
-// ---------- Feedback sheet PDF (operator, 18 Dec 2026): the "Feedback List" sheet of the Excel file, compact for print:
-// one row per room with its batches and their counts, a total row per building
+// ---------- Feedback sheet PDF (operator, 18 Dec 2026): the "Feedback List" sheet of the Excel file, same rows and look:
+// Building Rooms | Student Count; a dark band per time, a light row per building, the room in bold, then each batch in it
 export function feedbackPdf(jsPDF, autoTable, items, { dateISO, dayTitle }) {
   const P = items.filter((x) => x.result.assigned.length);
   if (!P.length) return null;
-  const { doc, M, band, footer } = pdfBase(jsPDF);
-  let y = band(M, `${dayTitle || 'Test'} · Feedback sheet · ${fmtDateDMY(dateISO)}`, { size: 14, bg: TITLE_BG, h: 11 }) + 3;
-  const many = P.length > 1;
+  const { doc, W, M, band, footer } = pdfBase(jsPDF);
+  const y = band(M, `${dayTitle || 'Test'} · Feedback sheet · ${fmtDateDMY(dateISO)}`, { size: 14, bg: TITLE_BG, h: 11 }) + 3;
+  const many = items.length > 1;
+  const body = [];
+  const row = (a, b, st) => body.push([{ content: a, styles: { halign: 'left', ...st } }, { content: String(b), styles: { halign: 'left', ...st } }]);
+  let zebra = 0;
+  const zfill = () => (zebra++ % 2 ? ALT : [255, 255, 255]);
   for (const { result, meta } of P) {
-    if (y > doc.internal.pageSize.getHeight() - 40) { doc.addPage(); y = M; }
-    if (many) y = band(y, `${meta.paper || meta.title} · ${result.assigned.length} students`, { size: 12, bg: SUB_BG, h: 8 }) + 2;
-    const body = [];
-    let zebra = 0;
+    if (many) row(meta.paper || meta.title, result.assigned.length, { fontStyle: 'bold', fillColor: NAVY, textColor: [255, 255, 255], cellPadding: { top: 1.4, bottom: 1.4, left: 4, right: 4 } });
     for (const b of [...new Set(result.usedRooms.map((x) => x.building))]) {
       const inB = result.assigned.filter((st) => st.Building === b);
-      if (!inB.length) continue;
+      row(b, inB.length, { fontStyle: 'bold', fillColor: [224, 242, 254], textColor: NAVY, cellPadding: { top: 1.4, bottom: 1.4, left: 4, right: 4 } });
       for (const room of result.usedRooms.filter((x) => x.building === b)) {
         const occ = inRoom(result.assigned, room);
         if (!occ.length) continue;
+        row(String(room.room), occ.length, { fontStyle: 'bold', fillColor: zfill() });
         const byBatch = {};
         occ.forEach((st) => { byBatch[st.Batch] = (byBatch[st.Batch] || 0) + 1; });
-        const fill = { fillColor: zebra++ % 2 ? ALT : [255, 255, 255] };
-        body.push([{ content: b, styles: fill }, { content: String(room.room), styles: fill },
-          { content: Object.keys(byBatch).sort(naturalCompare).map((bt) => `${bt} (${byBatch[bt]})`).join(',  '), styles: { ...fill, halign: 'left' } },
-          { content: String(occ.length), styles: { ...fill, fontStyle: 'bold' } }]);
+        for (const bt of Object.keys(byBatch).sort(naturalCompare)) row(bt, byBatch[bt], { fillColor: zfill() });
       }
-      const tot = { fontStyle: 'bold', fillColor: [224, 242, 254], textColor: NAVY };
-      body.push([{ content: `${b} total`, colSpan: 3, styles: { ...tot, halign: 'right' } }, { content: String(inB.length), styles: tot }]);
     }
-    autoTable(doc, {
-      startY: y, margin: { left: M, right: M }, theme: 'grid',
-      head: [['Building', 'Room', 'Batches (students)', 'Students']], body,
-      styles: tableStyle, headStyles: headStyle, columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: 18 }, 3: { cellWidth: 22 } },
-    });
-    y = doc.lastAutoTable.finalY + 8;
   }
+  const TW = 110, left = (W - TW) / 2;
+  autoTable(doc, {
+    startY: y, margin: { left, right: left, top: M }, tableWidth: TW, theme: 'grid',
+    head: [['Building Rooms', 'Student Count']], body,
+    styles: { ...tableStyle, cellPadding: 1.1 }, headStyles: { ...headStyle, fillColor: [221, 235, 247], textColor: NAVY, halign: 'center' },
+    columnStyles: { 0: { cellWidth: 60 }, 1: { cellWidth: 50 } },
+  });
   footer(`Feedback sheet · ${fmtDateDMY(dateISO)}`);
   return doc.output('blob');
 }
