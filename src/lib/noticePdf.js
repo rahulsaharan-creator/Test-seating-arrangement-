@@ -152,38 +152,40 @@ export function smdPdf(jsPDF, autoTable, items, { dateISO, dayTitle }) {
 }
 
 // ---------- Feedback sheet PDF (operator, 18 Dec 2026): the "Feedback List" sheet of the Excel file, same rows and look:
-// Building Rooms | Student Count; a dark band per time, a light row per building, the room in bold, then each batch in it
+// Building Rooms | Student Count; the time band, a light row per building, the room in bold ("Room No. - 14 | Student
+// Count - 91"), then each batch in it. Three columns per page; every building starts on a new page (with its time band).
 export function feedbackPdf(jsPDF, autoTable, items, { dateISO, dayTitle }) {
   const P = items.filter((x) => x.result.assigned.length);
   if (!P.length) return null;
   const { doc, W, M, band, footer } = pdfBase(jsPDF);
   const y = band(M, `${dayTitle || 'Test'} · Feedback sheet · ${fmtDateDMY(dateISO)}`, { size: 14, bg: TITLE_BG, h: 11 }) + 3;
   const many = items.length > 1;
-  const body = [], starts = []; // starts: index in body where each building block begins
-  const row = (a, b, st) => body.push([{ content: a, styles: { halign: 'left', ...st } }, { content: String(b), styles: { halign: 'left', ...st } }]);
-  let zebra = 0;
-  const zfill = () => (zebra++ % 2 ? ALT : [255, 255, 255]);
+  const cell = (a, b, st) => [{ content: a, styles: { halign: 'left', ...st } }, { content: String(b), styles: { halign: 'left', ...st } }];
+  const wide = { top: 1.4, bottom: 1.4, left: 4, right: 4 };
+  const blocks = []; // one per building: its rows
   for (const { result, meta } of P) {
-    if (many) starts.push(body.length);
-    if (many) row(meta.paper || meta.title, result.assigned.length, { fontStyle: 'bold', fillColor: NAVY, textColor: [255, 255, 255], cellPadding: { top: 1.4, bottom: 1.4, left: 4, right: 4 } });
+    const bandRow = many ? cell(meta.paper || meta.title, result.assigned.length, { fontStyle: 'bold', fillColor: NAVY, textColor: [255, 255, 255], cellPadding: wide }) : null;
     for (const b of [...new Set(result.usedRooms.map((x) => x.building))]) {
       const inB = result.assigned.filter((st) => st.Building === b);
-      if (!(starts.length && starts[starts.length - 1] === body.length - 1 && many && body[body.length - 1][0].styles.fillColor === NAVY)) starts.push(body.length);
-      row(b, inB.length, { fontStyle: 'bold', fillColor: [224, 242, 254], textColor: NAVY, cellPadding: { top: 1.4, bottom: 1.4, left: 4, right: 4 } });
+      if (!inB.length) continue;
+      const rows = bandRow ? [bandRow] : [];
+      rows.push(cell(b, inB.length, { fontStyle: 'bold', fillColor: [224, 242, 254], textColor: NAVY, cellPadding: wide }));
+      let zebra = 0;
+      const zfill = () => (zebra++ % 2 ? ALT : [255, 255, 255]);
       for (const room of result.usedRooms.filter((x) => x.building === b)) {
         const occ = inRoom(result.assigned, room);
         if (!occ.length) continue;
-        row(String(room.room), occ.length, { fontStyle: 'bold', fillColor: zfill() });
+        rows.push(cell(`Room No. - ${room.room}`, `Student Count - ${occ.length}`, { fontStyle: 'bold', fillColor: zfill() }));
         const byBatch = {};
         occ.forEach((st) => { byBatch[st.Batch] = (byBatch[st.Batch] || 0) + 1; });
-        for (const bt of Object.keys(byBatch).sort(naturalCompare)) row(bt, byBatch[bt], { fillColor: zfill() });
+        for (const bt of Object.keys(byBatch).sort(naturalCompare)) rows.push(cell(bt, byBatch[bt], { fillColor: zfill() }));
       }
+      blocks.push(rows);
     }
   }
-  // three columns side by side on every page (operator, 18 Dec 2026), filled top to bottom, then the next column.
-  // Each row's height is measured first so a column never runs over the page.
-  const FS = 9, PAD = 1.1, GAP = 4, GAPH = 4, H = doc.internal.pageSize.getHeight(), BOTTOM = 14;
-  const colW = (W - 2 * M - 2 * GAP) / 3, w0 = colW * 0.62, w1 = colW - w0;
+  // Each row's height is measured first so a column never runs over the page
+  const FS = 9, PAD = 1.1, GAP = 4, H = doc.internal.pageSize.getHeight(), BOTTOM = 14;
+  const colW = (W - 2 * M - 2 * GAP) / 3, w0 = colW * 0.5, w1 = colW - w0;
   const lineH = (FS * 1.15 * 25.4) / 72;
   const rowH = (r) => {
     doc.setFont('helvetica', 'bold'); doc.setFontSize(FS);
@@ -192,33 +194,30 @@ export function feedbackPdf(jsPDF, autoTable, items, { dateISO, dayTitle }) {
     const p0 = pad(r[0].styles);
     return Math.max(lines(r[0].content, w0, r[0].styles), lines(r[1].content, w1, r[1].styles)) * lineH + p0.top + p0.bottom + 0.3;
   };
-  const headH = rowH([{ content: 'Building Rooms', styles: {} }, { content: 'Student Count', styles: {} }]);
-  // one building is finished before the next starts (operator, 18 Dec 2026): a building that does not fit in what is left
-  // of a column starts at the top of the next column; only a building taller than a whole column is split
+  const headH = rowH(cell('Building Rooms', 'Student Count', {}));
   const cols = [];
-  let top = y, cur = [], used = 0, k = 0;
-  const space = () => H - BOTTOM - top - headH;
-  const next = () => { cols.push({ top, rows: cur }); cur = []; used = 0; k++; if (k % 3 === 0) top = M; };
-  const blocks = starts.map((st, i) => body.slice(st, starts[i + 1] ?? body.length));
-  for (const bl of blocks) {
-    const hs = bl.map(rowH), total = hs.reduce((a, x) => a + x, 0);
-    if (cur.length && used + GAPH + total > space() && total <= H - BOTTOM - M - headH) next();
-    // a clear gap between two buildings in the same column (operator, 18 Dec 2026)
-    if (cur.length) { cur.push([{ content: '', colSpan: 2, styles: { fillColor: false, lineWidth: 0, minCellHeight: GAPH, cellPadding: 0 } }]); used += GAPH; }
-    bl.forEach((r, j) => { if (cur.length && used + hs[j] > space()) next(); cur.push(r); used += hs[j]; });
-  }
-  if (cur.length) cols.push({ top, rows: cur });
-  cols.forEach((c, i) => {
-    if (i > 0 && i % 3 === 0) doc.addPage();
-    const left = M + (i % 3) * (colW + GAP);
+  let page = -1, ci = 0, top = y, cur = [], used = 0;
+  const flush = () => { if (cur.length) cols.push({ page, ci, top, rows: cur }); cur = []; used = 0; };
+  blocks.forEach((bl) => {
+    flush(); page++; ci = 0; top = page === 0 ? y : M; // a new page for every building
+    for (const r of bl) {
+      const h = rowH(r);
+      if (cur.length && top + headH + used + h > H - BOTTOM) { flush(); ci++; if (ci === 3) { ci = 0; page++; top = M; } }
+      cur.push(r); used += h;
+    }
+  });
+  flush();
+  for (const c of cols) {
+    while (doc.getNumberOfPages() < c.page + 1) doc.addPage();
+    doc.setPage(c.page + 1);
+    const left = M + c.ci * (colW + GAP);
     autoTable(doc, {
       startY: c.top, margin: { left, right: W - left - colW, top: M, bottom: 4 }, tableWidth: colW, theme: 'grid', pageBreak: 'avoid', rowPageBreak: 'avoid',
       head: [['Building Rooms', 'Student Count']], body: c.rows,
       styles: { ...tableStyle, fontSize: FS, cellPadding: PAD, overflow: 'linebreak' }, headStyles: { ...headStyle, fontSize: FS, fillColor: [221, 235, 247], textColor: NAVY, halign: 'center' },
       columnStyles: { 0: { cellWidth: w0 }, 1: { cellWidth: w1 } },
     });
-    doc.setPage(doc.getNumberOfPages());
-  });
+  }
   footer(`Feedback sheet · ${fmtDateDMY(dateISO)}`);
   return doc.output('blob');
 }
