@@ -77,6 +77,9 @@ const basic = (res, n) => {
   // kept room is theirs only: its free seats stay empty and the others move on to the next building
   const r2 = allocate(mk(64, 'XA1'), { rooms: [...rooms, room('M1', 1, 50)], labs: [], buildingOrder: ['GP', 'M1'], flags, pins: { Monitoring: ['GP|3'] }, seed: 5 });
   ok(r2.usedRooms.find((r) => r.building === 'GP' && r.room === '3').used === 2 && r2.assigned.filter((s) => s.Building === 'M1').length === 2, 'a kept room holds only its own students; the others go to the next building');
+  // shared (pinShare): its free seats go to the others before the next building
+  const r3 = allocate(mk(64, 'XA1'), { rooms: [...rooms, room('M1', 1, 50)], labs: [], buildingOrder: ['GP', 'M1'], flags, pins: { Monitoring: ['GP|3'] }, pinShare: { Monitoring: true }, seed: 5 });
+  ok(r3.usedRooms.find((r) => r.building === 'GP' && r.room === '3').used === 4 && !r3.assigned.some((s) => s.Building === 'M1') && ['1', '2'].every((x) => r3.assigned.find((s) => s.Roll_Number === x)['Room No.'] === '3'), 'a shared room seats its own students first, then fills with others');
 }
 
 // 5. SMD groups and overlapping papers

@@ -180,8 +180,10 @@ export function allocate(students, config) {
     //    are used last, so their free seats are filled before anyone moves to the next building.
     //    Rooms and labs kept for monitoring / due fee students are theirs only: nobody else sits there.
     const P = config.pins || {};
-    const kept = new Set([...(P.Monitoring || []), ...(P['Due fee'] || [])]);
-    const pinned = new Set([...Object.entries(P).filter(([f]) => f !== 'Monitoring' && f !== 'Due fee').flatMap(([, v]) => v), ...(config.groupPins || []).flatMap((g) => g.keys || [])]);
+    //    With config.pinShare[flag] (operator, 18 Dec 2026) their empty seats go to everyone else (filled last in the building).
+    const share = config.pinShare || {};
+    const kept = new Set([...(share.Monitoring ? [] : P.Monitoring || []), ...(share['Due fee'] ? [] : P['Due fee'] || [])]);
+    const pinned = new Set([...Object.entries(P).filter(([f]) => (f !== 'Monitoring' && f !== 'Due fee') || share[f]).flatMap(([, v]) => v), ...(config.groupPins || []).flatMap((g) => g.keys || [])]);
     //    A lab or building kept "only" for one special batch takes nobody else (its group's overflow goes elsewhere).
     for (const g of config.groupPins || []) if (g.only) for (const k of g.keys || []) kept.add(k);
     const ordered = roomList.filter((r) => !kept.has(roomKey(r))).map((r, i) => ({ r, i }))

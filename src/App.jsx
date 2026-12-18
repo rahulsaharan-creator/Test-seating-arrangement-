@@ -789,7 +789,7 @@ export default function App() {
       rooms: [...withCap(settings.rooms, { ...pinCap, ...(p.cap || {}) }).map((r) => ({ ...r, enabled: !!r.enabled && roomKeys.has(roomKey(r)) })),
         ...withCap(settings.labs, { ...pinCap, ...(p.labCap || {}), ...tcap }).filter((l) => offKeys.has(roomKey(l))).map((l) => ({ ...l, enabled: !!l.enabled }))],
       labs: withCap(settings.labs, { ...pinCap, ...(p.labCap || {}), ...tcap }).map((l) => ({ ...l, enabled: !!l.enabled && labKeys.has(roomKey(l)) && !offKeys.has(roomKey(l)) })),
-      buildingOrder: settings.buildingOrder, girlsOk: settings.girlsOk,
+      buildingOrder: settings.buildingOrder, girlsOk: settings.girlsOk, pinShare: settings.pinShare || {},
       batchMode, studentMode: studentModeAll, flags: flagsOf(p, used), pins, groupPins, cbOf,
       seatOrder: settings.seatOrder || 'mixed', seatOrder2: settings.seatOrder2 || '', apart: !!settings.apart, seed: seedN, taken,
     };
@@ -1092,6 +1092,16 @@ export default function App() {
                   {!isMdt && lists[f].length > 0 && <PinPicker rooms={pinRooms} labs={pinLabs} order={settings.buildingOrder} value={settings.pins[f] || []} other={lists[f === 'Monitoring' ? 'Due fee' : 'Monitoring'].length ? settings.pins[f === 'Monitoring' ? 'Due fee' : 'Monitoring'] || [] : []}
                     otherLabel={f === 'Monitoring' ? 'due fee' : 'monitoring'} need={listNeed(f)} setCap={setPinCapOf}
                     onChange={(keys) => setSettings((x) => ({ ...x, pins: { ...x.pins, [f]: keys } }))} label={f} />}
+                  {!isMdt && lists[f].length > 0 && (settings.pins[f] || []).length > 0 && (
+                    <div className="q">
+                      <b className="q-l">Other students in these rooms?</b>
+                      <div className="seg sm" role="group" aria-label={`Other students in the ${f.toLowerCase()} rooms`}>
+                        <button className={!(settings.pinShare || {})[f] ? 'on' : ''} onClick={() => setSettings((x) => ({ ...x, pinShare: { ...(x.pinShare || {}), [f]: false } }))}>Only {f.toLowerCase()} students</button>
+                        <button className={(settings.pinShare || {})[f] ? 'on' : ''} onClick={() => setSettings((x) => ({ ...x, pinShare: { ...(x.pinShare || {}), [f]: true } }))}>Share empty seats</button>
+                      </div>
+                      <p className="muted small">{(settings.pinShare || {})[f] ? `${f} students sit first; other students of the test fill the seats left.` : `Nobody else sits in these rooms, even if seats are left.`}</p>
+                    </div>
+                  )}
                 </div>
               ))}
             {showErr && specialErrors.length > 0 && (
@@ -1105,7 +1115,8 @@ export default function App() {
         )}
 
         {(step === 'test' || step === 'mode') && (
-          <PaperStep key={step} part={step === 'mode' ? 'mode' : 'setup'} scene={step === 'mode' ? <Scene kind="split" online={sceneTotals.online} offline={sceneTotals.offline} /> : <Scene kind="calendar" date={test.date} time={firstSlot && firstSlot.start} />} setupReady={setupReady} goMode={() => setStep('special')} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
+          <PaperStep key={step} part={step === 'mode' ? 'mode' : 'setup'} scene={step === 'mode' ? <Scene kind="split" online={sceneTotals.online} offline={sceneTotals.offline} /> : <Scene kind="calendar" date={test.date} time={firstSlot && firstSlot.start} />} setupReady={setupReady} goMode={() => { // operator, 18 Dec 2026: the monitoring and due fee lists are asked fresh for every test
+              setLists({ Monitoring: [], 'Due fee': [] }); setSettings((x) => ({ ...x, pins: { ...x.pins, Monitoring: [], 'Due fee': [] }, pinShare: {} })); setStep('special'); }} goTest={() => setStep('test')} test={test} setTest={setTest} setPaper={setPaper} setSlot={setSlot} courses={courses} phases={phases} ownerOf={ownerOf} slotOf={slotOf}
             phaseBatches={phaseBatches} studentsByBatch={studentsByBatch} studentMode={studentMode} setStudentMode={setStudentMode}
             sumSlot={sumSlot} paperOk={paperOk} specMissOf={prtSpecMiss} start={startPaper} back={() => setStep(step === 'mode' ? 'special' : 'students')} labSeatsOf={labSeatsOf} labsOf={(p) => general(labsOf(p))} adjustLabs={adjustAllLabs} setLabCap={setAllLabCap} seatsAtOf={seatsAtOf} labsAtK={(p, k) => general(labsAt(p, { id: `${p.id}-t${k}` }))} adjustTime={(p, k, how, v, keys) => adjustTimeLabs(p, { id: `${p.id}-t${k}` }, how, v, keys)} setTimeCap={(p, k, key, v) => setTimeLabCap(p, { id: `${p.id}-t${k}` }, key, v)} raiseTime={(p, k, need) => raiseTime(p.id, k, need)}
             blds={settings.buildingOrder.filter((b) => roomsOn.some((r) => r.building === b))} girlsRule={settings.girlsLate || { on: null, after: '17:30' }} noCourse={noCourse} roomsOf={(p) => general(roomsOf(p))}
